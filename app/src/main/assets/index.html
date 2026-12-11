@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Spatial VR/AR App</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, sans-serif; }
+    body { overflow: hidden; background: #000; color: #fff; user-select: none; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #camVideo { display: none; }
+
+    #startOverlay {
+      position: fixed; inset: 0; z-index: 30;
+      background: radial-gradient(circle at center, #111827, #020617);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; text-align: center; padding: 20px;
+    }
+    #startOverlay h1 { font-size: 1.65rem; color: #f8fafc; }
+    #startOverlay p { max-width: 480px; color: #94a3b8; font-size: 0.9rem; line-height: 1.5; }
+    .btn-row { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+    button.ui-btn {
+      padding: 12px 22px; border: none; border-radius: 999px; cursor: pointer;
+      font-size: 0.95rem; font-weight: bold;
+    }
+    .btn-vr { background: #f8fafc; color: #0f172a; }
+    .btn-normal { background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.25); }
+
+    #topQuickBar {
+      position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 15;
+      display: none; gap: 8px; background: rgba(20, 20, 24, 0.65); backdrop-filter: blur(12px);
+      padding: 5px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.16);
+    }
+    #topQuickBar button {
+      background: rgba(255,255,255,0.12); color: #fff; border: none;
+      padding: 5px 11px; border-radius: 999px; font-size: 0.75rem; cursor: pointer;
+    }
+    #topQuickBar button.active { background: #fff; color: #000; font-weight: bold; }
+
+    #pillHudTop, #pillHudBottom {
+      position: fixed; left: 50%; transform: translateX(-50%); z-index: 15;
+      display: none; background: rgba(24, 24, 28, 0.72); backdrop-filter: blur(10px);
+      padding: 6px 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.15);
+      font-size: 0.85rem; text-align: center; pointer-events: none;
+    }
+    #pillHudTop { top: 44px; }
+    #pillHudBottom { bottom: 14px; }
+    #staminaWrap { width: 120px; height: 5px; background: rgba(255,255,255,0.2); border-radius: 4px; margin: 5px auto 0; overflow: hidden; display: none; }
+    #staminaFill { width: 100%; height: 100%; background: #fff; }
+    #mediaInput { display: none; }
+  </style>
+</head>
+<body>
+
+<video id="camVideo" autoplay playsinline muted></video>
+
+<div id="startOverlay">
+  <h1>🥽 الشاشات الطائرة والواقع المختلط</h1>
+  <p>واجهة VisionOS بالواقع الحقيقي، 10 مواقع، 7 بيئات 360°، شاشات منحنية بزوايا تكبير، كيبورد وصوت، لعبتي Backrooms والمكعبات (20 مستوى)، ووضع VR للنظارة.</p>
+  <div class="btn-row">
+    <button class="ui-btn btn-vr" onclick="startApp(true)">تشغيل بوضع VR (للنظارة)</button>
+    <button class="ui-btn btn-normal" onclick="startApp(false)">تشغيل بوضع الواقع الحقيقي</button>
+  </div>
+</div>
+
+<div id="topQuickBar">
+  <button id="btnVR" onclick="toggleVR()">وضع VR</button>
+  <button onclick="recenterMenu()">رتب قدامي</button>
+  <button id="btnWalk" onclick="toggleWalk()">مشي: إيقاف</button>
+  <button onclick="showLauncherTab('apps')">القائمة</button>
+</div>
+
+<div id="pillHudTop"></div>
+<div id="pillHudBottom">
+  <div id="pillBottomText"></div>
+  <div id="staminaWrap"><div id="staminaFill"></div></div>
+</div>
+<input type="file" id="mediaInput" accept="image/*,video/*" />
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+let scene, camera, renderer, stereoCam, playerRig;
+let envGroup, launcherGroup, windowsGroup, keyboardGroup, backroomsGroup, puzzleGroup;
+let interactiveObjects = [];
+let isVR = false, started = false, autoWalk = false;
+let mode = 'hub', activeTab = 'apps', currentEnvId = 'room';
+
+const camVideo = document.getElementById('camVideo');
+let camTexture = null, camReady = false;
+let hasGyro = false, yaw = 0, pitch = 0, dragging = false, px = 0, py = 0;
+const keys = {};
+const raycaster = new THREE.Raycaster(), centerNDC = new THREE.Vector2(0, 0);
+let reticleDot, reticleFill, gazedMesh = null, gazeTime = 0;
+const GAZE_CLICK_SEC = 0.95;
+
+const openWins = [];
+let activeKbWinId = null, kbLang = 'ar', winCounter = 0;
+let bestBackroomsSec = null, unlockedPuzzleLevel = 1;
+
+function init() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05070d);
+  playerRig = new THREE.Group(); playerRig.position.set(0, 1.6, 0); scene.add(playerRig);
+  camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 160);
+  playerRig.add(camera);
+  stereoCam = new THREE.StereoCamera(); stereoCam.eyeSep = 0.064;
+
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+  const dl = new THREE.DirectionalLight(0xffffff, 0.75); dl.position.set(4, 10, 6); scene.add(dl);
+
+  reticleDot = new THREE.Mesh(
+    new THREE.CircleGeometry(0.011, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, opacity: 0.92, transparent: true, depthTest: false })
+  );
+  reticleDot.position.set(0, 0, -1); reticleDot.renderOrder = 999; camera.add(reticleDot);
+
+  reticleFill = new THREE.Mesh(
+    new THREE.RingGeometry(0.014, 0.022, 32),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, opacity: 0.95, transparent: true, depthTest: false })
+  );
+  reticleFill.position.set(0, 0, -1); reticleFill.visible = false; reticleFill.renderOrder = 999; camera.add(reticleFill);
+
+  envGroup = new THREE.Group(); scene.add(envGroup);
+  launcherGroup = new THREE.Group(); scene.add(launcherGroup);
+  windowsGroup = new THREE.Group(); scene.add(windowsGroup);
+  keyboardGroup = new THREE.Group(); scene.add(keyboardGroup);
+  backroomsGroup = new THREE.Group(); backroomsGroup.visible = false; scene.add(backroomsGroup);
+  puzzleGroup = new THREE.Group(); puzzleGroup.visible = false; scene.add(puzzleGroup);
+
+  buildLauncher();
+  bindEvents();
+  loop();
+}
+
+async function initCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
+    });
+    camVideo.srcObject = stream; await camVideo.play();
+    camTexture = new THREE.VideoTexture(camVideo); camTexture.minFilter = THREE.LinearFilter;
+    camReady = true; applyEnvironment('room');
+  } catch (e) { camReady = false; applyEnvironment('beach'); }
+}
+
+function makePanoramaTex(type) {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  if (type === 'beach') {
+    const sky = g.createLinearGradient(0,0,0,260); sky.addColorStop(0,'#38bdf8'); sky.addColorStop(1,'#bae6fd');
+    g.fillStyle = sky; g.fillRect(0,0,1024,260);
+    const sea = g.createLinearGradient(0,260,0,380); sea.addColorStop(0,'#0284c7'); sea.addColorStop(1,'#0d9488');
+    g.fillStyle = sea; g.fillRect(0,260,1024,120);
+    g.fillStyle = '#d6b88d'; g.fillRect(0,380,1024,132);
+    g.fillStyle = '#57534e'; [[140,360,55],[310,370,40],[680,355,65],[860,368,45]].forEach(([x,y,r])=>{ g.beginPath(); g.arc(x,y,r,0,Math.PI*2); g.fill(); });
+  } else if (type === 'sunrise') {
+    const sky = g.createLinearGradient(0,0,0,270); sky.addColorStop(0,'#1e3a8a'); sky.addColorStop(0.6,'#f97316'); sky.addColorStop(1,'#fde047');
+    g.fillStyle = sky; g.fillRect(0,0,1024,270);
+    g.fillStyle = '#fef08a'; g.beginPath(); g.arc(512,245,42,0,Math.PI*2); g.fill();
+    const sea = g.createLinearGradient(0,270,0,512); sea.addColorStop(0,'#ea580c'); sea.addColorStop(1,'#1e293b');
+    g.fillStyle = sea; g.fillRect(0,270,1024,242);
+  } else if (type === 'lake') {
+    const sky = g.createLinearGradient(0,0,0,260); sky.addColorStop(0,'#475569'); sky.addColorStop(1,'#fdba74');
+    g.fillStyle = sky; g.fillRect(0,0,1024,260);
+    const water = g.createLinearGradient(0,260,0,512); water.addColorStop(0,'#9a6b4c'); water.addColorStop(1,'#1e293b');
+    g.fillStyle = water; g.fillRect(0,260,1024,252);
+  } else if (type === 'stars') {
+    g.fillStyle = '#020617'; g.fillRect(0,0,1024,512); g.fillStyle = '#fff';
+    for (let i=0;i<350;i++) g.fillRect(Math.random()*1024, Math.random()*300, 2, 2);
+  } else {
+    g.fillStyle = '#451a03'; g.fillRect(0,0,1024,340); g.fillStyle = '#fef3c7'; g.fillRect(360,80,300,180);
+    g.fillStyle = '#292524'; g.fillRect(0,340,1024,172);
+  }
+  const tex = new THREE.CanvasTexture(c); tex.needsUpdate = true; return tex;
+}
+
+function applyEnvironment(id) {
+  currentEnvId = id;
+  while (envGroup.children.length) envGroup.remove(envGroup.children[0]);
+  scene.fog = null;
+  if (id === 'room' && camReady && camTexture) scene.background = camTexture;
+  else if (id === 'cinema' || (id === 'room' && !camReady)) scene.background = new THREE.Color(0x020305);
+  else {
+    scene.background = new THREE.Color(0x000000);
+    envGroup.add(new THREE.Mesh(new THREE.SphereGeometry(65, 48, 32), new THREE.MeshBasicMaterial({ map: makePanoramaTex(id), side: THREE.BackSide })));
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+}
+
+function makeCircleIconMesh(label, symbol, bgColor, textColor, radius, actionFn) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.beginPath(); ctx.arc(128, 110, 82, 0, Math.PI * 2);
+  ctx.fillStyle = bgColor; ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.stroke();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = textColor;
+  ctx.font = 'bold 74px Segoe UI, sans-serif'; ctx.fillText(symbol, 128, 112);
+  if (label) { ctx.direction = 'rtl'; ctx.fillStyle = '#fff'; ctx.font = 'bold 28px Segoe UI, Tahoma'; ctx.fillText(label, 128, 226); }
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(radius*2, radius*2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, side: THREE.DoubleSide }));
+  mesh.userData = { interactive: true, action: actionFn };
+  return mesh;
+}
+
+function makePillMesh(label, w, h, active, actionFn) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const ctx = c.getContext('2d');
+  roundRect(ctx, 8, 8, 496, 112, 56);
+  ctx.fillStyle = active ? 'rgba(255,255,255,0.92)' : 'rgba(28, 28, 34, 0.78)'; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.stroke();
+  ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = active ? '#0f172a' : '#f8fafc'; ctx.font = 'bold 46px Segoe UI, Tahoma'; ctx.fillText(label, 256, 66);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, side: THREE.DoubleSide }));
+  mesh.userData = { interactive: true, action: actionFn };
+  return mesh;
+}
+
+const SITES = [
+  { name: 'ChatGPT', sym: '✺', bg: '#10a37f', fg: '#fff', url: 'https://chatgpt.com' },
+  { name: 'WhatsApp', sym: '✆', bg: '#25d366', fg: '#fff', url: 'https://web.whatsapp.com' },
+  { name: 'TikTok', sym: '♪', bg: '#111111', fg: '#ff0050', url: 'https://www.tiktok.com' },
+  { name: 'Instagram', sym: '◎', bg: '#e1306c', fg: '#fff', url: 'https://www.instagram.com' },
+  { name: 'YouTube', sym: '▶', bg: '#ff0000', fg: '#fff', url: 'https://m.youtube.com' },
+  { name: 'Google', sym: 'G', bg: '#ffffff', fg: '#2563eb', url: 'https://www.google.com' },
+  { name: 'المعرض', sym: '🖼', bg: '#1e293b', fg: '#fff', url: '__GALLERY__' },
+  { name: 'المتصفح', sym: '🧭', bg: '#0ea5e9', fg: '#fff', url: 'https://ar.wikipedia.org' },
+  { name: 'Claude', sym: '✳', bg: '#d97757', fg: '#fff', url: 'https://claude.ai' },
+  { name: 'Gemini', sym: '✦', bg: '#f8fafc', fg: '#4f46e5', url: 'https://gemini.google.com' }
+];
+const ENVS = [
+  { id: 'room', name: 'غرفتك', sym: '📷', bg: '#334155' },
+  { id: 'cinema', name: 'سينما مظلمة', sym: '🎬', bg: '#09090b' },
+  { id: 'beach', name: 'شاطئ', sym: '🏖', bg: '#0284c7' },
+  { id: 'sunrise', name: 'شروق البحر', sym: '🌅', bg: '#ea580c' },
+  { id: 'lake', name: 'بحيرة', sym: '🏞', bg: '#78350f' },
+  { id: 'stars', name: 'ليل النجوم', sym: '🌌', bg: '#0f172a' },
+  { id: 'lounge', name: 'صالة فخمة', sym: '🛋', bg: '#854d0e' }
+];
+
+function rebuildInteractiveList() {
+  interactiveObjects = [];
+  const collect = (grp) => grp.traverse(o => { if (o.userData && o.userData.interactive && o.visible) interactiveObjects.push(o); });
+  if (mode === 'hub') { if (launcherGroup.visible) collect(launcherGroup); collect(windowsGroup); if (keyboardGroup.visible) collect(keyboardGroup); }
+  else if (mode === 'backrooms') collect(backroomsGroup);
+  else if (mode === 'puzzle') collect(puzzleGroup);
+}
+
+function showLauncherTab(tab) {
+  mode = 'hub'; activeTab = tab;
+  backroomsGroup.visible = false; puzzleGroup.visible = false; launcherGroup.visible = true; windowsGroup.visible = true;
+  applyEnvironment(currentEnvId); buildLauncher(); setPills('', '');
+}
+
+function buildLauncher() {
+  while (launcherGroup.children.length) launcherGroup.remove(launcherGroup.children[0]);
+  const Z = -2.75;
+  const t1 = makePillMesh('⊞ المواقع', 0.62, 0.16, activeTab === 'apps', () => showLauncherTab('apps'));
+  const t2 = makePillMesh('🏔 البيئات', 0.62, 0.16, activeTab === 'envs', () => showLauncherTab('envs'));
+  const t3 = makePillMesh('🎮 الألعاب', 0.62, 0.16, activeTab === 'games', () => showLauncherTab('games'));
+  t1.position.set(-0.68, 2.38, Z); t2.position.set(0, 2.38, Z); t3.position.set(0.68, 2.38, Z);
+  launcherGroup.add(t1, t2, t3);
+
+  if (activeTab === 'apps') {
+    SITES.forEach((s, i) => {
+      const col = i % 5, row = Math.floor(i / 5);
+      const icon = makeCircleIconMesh(s.name, s.sym, s.bg, s.fg, 0.21, () => s.url === '__GALLERY__' ? openGalleryPicker() : openCurvedWebWindow(s.name, s.url));
+      icon.position.set((col - 2) * 0.48, 1.92 - row * 0.50, Z); launcherGroup.add(icon);
+    });
+  } else if (activeTab === 'envs') {
+    ENVS.forEach((e, i) => {
+      const col = i % 4, row = Math.floor(i / 4);
+      const icon = makeCircleIconMesh(e.name, e.sym, e.bg, '#fff', 0.22, () => applyEnvironment(e.id));
+      icon.position.set((col - 1.5) * 0.52, 1.92 - row * 0.54, Z); launcherGroup.add(icon);
+    });
+  } else {
+    const g1 = makeCircleIconMesh('Backrooms', '🚪', '#1c1917', '#facc15', 0.28, enterBackroomsLobby);
+    const g2 = makeCircleIconMesh('مكعبات (20)', '🧊', '#1e293b', '#38bdf8', 0.28, openPuzzleLevelMenu);
+    g1.position.set(-0.42, 1.72, Z); g2.position.set(0.42, 1.72, Z); launcherGroup.add(g1, g2);
+  }
+
+  const btnRecenter = makePillMesh('⌖ رتب قدامي', 0.65, 0.16, false, recenterMenu);
+  const btnHide = makePillMesh('✕ خروج', 0.55, 0.16, false, () => { launcherGroup.visible = false; rebuildInteractiveList(); });
+  btnRecenter.position.set(-0.35, 0.96, Z); btnHide.position.set(0.32, 0.96, Z);
+  launcherGroup.add(btnRecenter, btnHide);
+  rebuildInteractiveList();
+}
+
+function recenterMenu() {
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  const angle = Math.atan2(-dir.x, -dir.z);
+  launcherGroup.rotation.y = angle; windowsGroup.rotation.y = angle; keyboardGroup.rotation.y = angle;
+}
+
+function openCurvedWebWindow(title, url) {
+  launcherGroup.visible = false;
+  const id = 'win_' + (++winCounter);
+  const angle = [0, 38, -38][(openWins.length) % 3];
+  if (window.AndroidBridge && window.AndroidBridge.openWebWindow) window.AndroidBridge.openWebWindow(id, url, true);
+
+  const canvas = document.createElement('canvas'); canvas.width = 460; canvas.height = 720;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0f172a'; ctx.fillRect(0,0,460,720); ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+  ctx.font = 'bold 34px Segoe UI'; ctx.fillText('جاري فتح ' + title + '...', 230, 350);
+
+  const tex = new THREE.CanvasTexture(canvas); tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = -1; tex.offset.x = 1;
+  const grp = new THREE.Group(); grp.rotation.y = THREE.MathUtils.degToRad(angle);
+  const R = 3.1, arc = 0.46, H = 1.95;
+  const screenMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(R, R, H, 28, 1, true, Math.PI - arc / 2, arc),
+    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
+  );
+  screenMesh.position.y = 1.85;
+  screenMesh.userData = { interactive: true, action: (hit) => { if (hit && hit.uv && window.AndroidBridge) AndroidBridge.tapWebWindow(id, 1 - hit.uv.x, hit.uv.y); } };
+  grp.add(screenMesh);
+
+  const cTR = makePillMesh('↗ تكبير', 0.36, 0.11, true, () => scaleWin(id, 0.14)); cTR.position.set(0.68, 2.86, -R + 0.05);
+  const cBL = makePillMesh('↙ تصغير', 0.36, 0.11, false, () => scaleWin(id, -0.14)); cBL.position.set(-0.68, 0.88, -R + 0.05);
+  grp.add(cTR, cBL);
+
+  const btns = [
+    ['<', () => AndroidBridge?.navWebWindow(id, 'back')],
+    ['↻', () => AndroidBridge?.navWebWindow(id, 'reload')],
+    ['🎙', () => voiceSearchIntoWindow(id)],
+    ['⌨', () => toggleKeyboardForWindow(id)],
+    ['📺 حي', () => AndroidBridge?.toggleLiveVideoOverlay(id)],
+    ['✖', () => closeWin(id)]
+  ];
+  btns.forEach(([lbl, fn], idx) => { const b = makePillMesh(lbl, 0.22, 0.12, false, fn); b.position.set((idx - 2.5) * 0.24, 0.72, -R + 0.08); grp.add(b); });
+
+  windowsGroup.add(grp);
+  openWins.push({ id, grp, screenMesh, tex, canvas, ctx, scale: 1.0, imgLoader: new Image(), isGallery: false });
+  rebuildInteractiveList();
+}
+
+function scaleWin(id, delta) { const w = openWins.find(x => x.id === id); if (!w) return; w.scale = THREE.MathUtils.clamp(w.scale + delta, 0.6, 1.55); w.grp.scale.setScalar(w.scale); }
+function closeWin(id) {
+  const idx = openWins.findIndex(x => x.id === id); if (idx === -1) return;
+  const w = openWins[idx]; if (w.videoEl) w.videoEl.pause();
+  windowsGroup.remove(w.grp); openWins.splice(idx, 1);
+  if (window.AndroidBridge) AndroidBridge.closeWebWindow(id);
+  if (activeKbWinId === id) { keyboardGroup.visible = false; activeKbWinId = null; }
+  rebuildInteractiveList();
+}
+
+function openGalleryPicker() {
+  const input = document.getElementById('mediaInput');
+  input.onchange = (e) => {
+    const f = e.target.files[0]; if (!f) return; launcherGroup.visible = false;
+    const id = 'gal_' + (++winCounter), url = URL.createObjectURL(f), grp = new THREE.Group(), R = 3.2;
+    let tex, videoEl = null;
+    if (f.type.startsWith('video/')) {
+      videoEl = document.createElement('video'); videoEl.src = url; videoEl.loop = true; videoEl.playsInline = true; videoEl.play();
+      tex = new THREE.VideoTexture(videoEl);
+    } else { const img = new Image(); img.src = url; tex = new THREE.Texture(img); img.onload = () => { tex.needsUpdate = true; }; }
+    tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = -1; tex.offset.x = 1;
+    const screenMesh = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 1.65, 32, 1, true, Math.PI - 0.425, 0.85), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
+    screenMesh.position.y = 1.85; grp.add(screenMesh);
+    [
+      makePillMesh('▶/⏸', 0.26, 0.12, false, () => { if (videoEl) videoEl.paused ? videoEl.play() : videoEl.pause(); }),
+      makePillMesh('🔊', 0.22, 0.12, false, () => { if (videoEl) videoEl.muted = !videoEl.muted; }),
+      makePillMesh('+', 0.20, 0.12, false, () => scaleWin(id, 0.15)),
+      makePillMesh('-', 0.20, 0.12, false, () => scaleWin(id, -0.15)),
+      makePillMesh('✖', 0.22, 0.12, false, () => closeWin(id))
+    ].forEach((b, i) => { b.position.set((i - 2) * 0.26, 0.88, -R + 0.08); grp.add(b); });
+    windowsGroup.add(grp); openWins.push({ id, grp, screenMesh, tex, scale: 1, isGallery: true, videoEl }); rebuildInteractiveList();
+  };
+  input.click();
+}
+
+function toggleKeyboardForWindow(winId) {
+  if (activeKbWinId === winId && keyboardGroup.visible) { keyboardGroup.visible = false; activeKbWinId = null; rebuildInteractiveList(); return; }
+  activeKbWinId = winId; buildKeyboardUI(); keyboardGroup.visible = true; rebuildInteractiveList();
+}
+
+function buildKeyboardUI() {
+  while (keyboardGroup.children.length) keyboardGroup.remove(keyboardGroup.children[0]);
+  const rows = kbLang === 'ar'
+    ? [['ض','ص','ث','ق','ف','غ','ع','ه','خ','ح','ج','د'],['ش','س','ي','ب','ل','ا','ت','ن','م','ك','ط'],['ئ','ء','ؤ','ر','لا','ى','ة','و','ز','ظ']]
+    : [['q','w','e','r','t','y','u','i','o','p'],['a','s','d','f','g','h','j','k','l'],['z','x','c','v','b','n','m','.','/']];
+  const Z = -2.45;
+  rows.forEach((r, ri) => r.forEach((ch, ci) => {
+    const btn = makePillMesh(ch, 0.14, 0.11, false, () => AndroidBridge?.typeInWindow(activeKbWinId, ch));
+    btn.position.set((ci - (r.length - 1) / 2) * 0.15, 0.56 - ri * 0.12, Z); keyboardGroup.add(btn);
+  }));
+  const bLang = makePillMesh(kbLang === 'ar' ? 'EN' : 'عربي', 0.22, 0.11, false, () => { kbLang = kbLang === 'ar' ? 'en' : 'ar'; buildKeyboardUI(); rebuildInteractiveList(); });
+  const bSpace = makePillMesh('مسافة', 0.55, 0.11, false, () => AndroidBridge?.typeInWindow(activeKbWinId, ' '));
+  const bBack = makePillMesh('⌫', 0.22, 0.11, false, () => AndroidBridge?.typeInWindow(activeKbWinId, '__BACKSPACE__'));
+  const bEnter = makePillMesh('↵ بحث', 0.26, 0.11, true, () => AndroidBridge?.typeInWindow(activeKbWinId, '__ENTER__'));
+  const bMic = makeCircleIconMesh('', '🎙', '#0ea5e9', '#fff', 0.08, () => voiceSearchIntoWindow(activeKbWinId));
+  bLang.position.set(-0.62, 0.20, Z); bSpace.position.set(-0.18, 0.20, Z); bBack.position.set(0.26, 0.20, Z); bEnter.position.set(0.54, 0.20, Z); bMic.position.set(0.78, 0.20, Z);
+  keyboardGroup.add(bLang, bSpace, bBack, bEnter, bMic);
+}
+
+function voiceSearchIntoWindow(winId) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) return;
+  const rec = new SR(); rec.lang = 'ar-IQ'; setPills('🎙️ تحدث الآن...', '');
+  rec.onresult = (ev) => {
+    const txt = ev.results[0][0].transcript; setPills('تم البحث: ' + txt, '');
+    if (window.AndroidBridge) AndroidBridge.loadUrlInWindow(winId, 'https://www.google.com/search?q=' + encodeURIComponent(txt));
+    setTimeout(() => setPills('', ''), 1500);
+  };
+  rec.start();
+}
+
+let br = { inLobby: true, hiding: false, orbs: 0, energy: 100, startMs: 0, lightOrbs: [], darkOrb: null, walls: [], door: null, doorOpen: false };
+function makeBoardTex(title, body) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 320; const ctx = c.getContext('2d');
+  ctx.fillStyle = '#09090b'; ctx.fillRect(0,0,512,320); ctx.strokeStyle = '#3f3f46'; ctx.lineWidth = 6; ctx.strokeRect(3,3,506,314);
+  ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 34px Segoe UI'; ctx.fillText(title, 256, 55);
+  ctx.fillStyle = '#d4d4d8'; ctx.font = '24px Segoe UI'; body.split('\n').forEach((line, i) => ctx.fillText(line, 256, 120 + i * 42));
+  return new THREE.CanvasTexture(c);
+}
+
+function enterBackroomsLobby() {
+  mode = 'backrooms'; launcherGroup.visible = false; windowsGroup.visible = false; keyboardGroup.visible = false; puzzleGroup.visible = false; backroomsGroup.visible = true;
+  while (backroomsGroup.children.length) backroomsGroup.remove(backroomsGroup.children[0]);
+  playerRig.position.set(0, 1.6, 2.2); scene.background = new THREE.Color(0x27210d); scene.fog = new THREE.FogExp2(0x1f1a0a, 0.045);
+  br = { inLobby: true, hiding: false, orbs: 0, energy: 100, startMs: 0, lightOrbs: [], darkOrb: null, walls: [], door: null, doorOpen: false };
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xc4ae58 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshStandardMaterial({ color: 0x7c6c34 })); floor.rotation.x = -Math.PI / 2; backroomsGroup.add(floor);
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshBasicMaterial({ color: 0xd4d4d8, side: THREE.DoubleSide })); ceil.rotation.x = Math.PI / 2; ceil.position.y = 3.6; backroomsGroup.add(ceil);
+  [[-2,-1],[2,-1],[-2,2],[2,2]].forEach(([lx,lz])=>{ const l = new THREE.Mesh(new THREE.PlaneGeometry(1.4,0.7), new THREE.MeshBasicMaterial({color:0xfefce8,side:THREE.DoubleSide})); l.rotation.x=Math.PI/2; l.position.set(lx,3.58,lz); backroomsGroup.add(l); });
+  [[0,-6,14,0.4],[0,6,14,0.4],[-6,0,0.4,12],[6,0,0.4,12]].forEach(([x,z,w,d])=>{ const m = new THREE.Mesh(new THREE.BoxGeometry(w,3.6,d), wallMat); m.position.set(x,1.8,z); backroomsGroup.add(m); });
+
+  const bestStr = bestBackroomsSec ? bestBackroomsSec + ' ث' : '0:00';
+  const bL = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.4), new THREE.MeshBasicMaterial({ map: makeBoardTex('الفرصة', `روح للزر الأزرق واضغط X\nحتى تبدي اللعب\nأسرع وقت: ${bestStr}`) })); bL.position.set(-2.5, 1.9, -5.75); backroomsGroup.add(bL);
+  const bR = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.4), new THREE.MeshBasicMaterial({ map: makeBoardTex('الهروب من الظلام', 'اجمع 3 أضواء وافتح الباب\nالظلام أسرع منك\nاختل بالخزانة عند الخطر!') })); bR.position.set(2.5, 1.9, -5.75); backroomsGroup.add(bR);
+
+  const ped = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.15, 0.65), new THREE.MeshStandardMaterial({ color: 0x18181b })); ped.position.set(0, 0.57, -2.5); backroomsGroup.add(ped);
+  const blueBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.12, 24), new THREE.MeshBasicMaterial({ color: 0x3b82f6 })); blueBtn.position.set(0, 1.2, -2.5);
+  blueBtn.userData = { interactive: true, action: startBackroomsMaze }; backroomsGroup.add(blueBtn);
+
+  const closet = new THREE.Mesh(new THREE.BoxGeometry(1.3, 2.5, 1.2), new THREE.MeshStandardMaterial({ color: 0x452a16 })); closet.position.set(5.1, 1.25, 0.8);
+  closet.userData = { interactive: true, action: () => { br.hiding = !br.hiding; setPills('', br.hiding ? '🛡️ مختبئ داخل الخزانة' : 'خرجت من الخزانة'); } };
+  backroomsGroup.add(closet);
+
+  const btnExit = makePillMesh('خروج للقائمة', 0.8, 0.22, false, () => showLauncherTab('games')); btnExit.position.set(-4.5, 1.6, -4.5); btnExit.rotation.y = 0.6; backroomsGroup.add(btnExit);
+  rebuildInteractiveList(); setPills('', 'روح للزر الأزرق واضغط X حتى تبدي (أو جرّب الخزانة يميناً)');
+}
+
+function startBackroomsMaze() {
+  br.inLobby = false; br.hiding = false; br.orbs = 0; br.energy = 100; br.startMs = performance.now(); br.doorOpen = false;
+  while (backroomsGroup.children.length) backroomsGroup.remove(backroomsGroup.children[0]);
+  playerRig.position.set(0, 1.6, 0);
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xc2ab52 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), new THREE.MeshStandardMaterial({ color: 0x7c6c34 })); floor.rotation.x = -Math.PI / 2; backroomsGroup.add(floor);
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), new THREE.MeshBasicMaterial({ color: 0xd4d4d8, side: THREE.DoubleSide })); ceil.rotation.x = Math.PI / 2; ceil.position.y = 3.8; backroomsGroup.add(ceil);
+
+  br.walls = [];
+  [[0,-16,32,1],[0,16,32,1],[-16,0,1,32],[16,0,1,32],[-5,-5,8,1],[5,-5,1,8],[-7,6,1,8],[6,6,8,1],[0,10,6,1]].forEach(([x,z,w,d])=>{
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, 3.8, d), wallMat); m.position.set(x, 1.9, z); backroomsGroup.add(m);
+    br.walls.push({ x, z, hw: w/2 + 0.5, hd: d/2 + 0.5 });
+  });
+  [[-4, 2], [9, -8]].forEach(([cx, cz]) => {
+    const c = new THREE.Mesh(new THREE.BoxGeometry(1.3, 2.5, 1.3), new THREE.MeshStandardMaterial({ color: 0x452a16 })); c.position.set(cx, 1.25, cz);
+    c.userData = { interactive: true, action: () => { br.hiding = !br.hiding; } }; backroomsGroup.add(c);
+  });
+  br.lightOrbs = [];
+  [[-10,-11],[11,-10],[-11,11]].forEach(([ox, oz]) => {
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.45, 16, 16), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+    orb.position.set(ox, 1.4, oz); orb.userData = { got: false }; backroomsGroup.add(orb); br.lightOrbs.push(orb);
+  });
+  const dOrb = new THREE.Mesh(new THREE.SphereGeometry(0.65, 16, 16), new THREE.MeshBasicMaterial({ color: 0x09090b }));
+  dOrb.add(new THREE.Mesh(new THREE.SphereGeometry(0.75, 12, 12), new THREE.MeshBasicMaterial({ color: 0xdc2626, wireframe: true })));
+  dOrb.position.set(10, 1.4, 10); backroomsGroup.add(dOrb); br.darkOrb = dOrb;
+  br.door = new THREE.Mesh(new THREE.BoxGeometry(2.2, 3.2, 0.4), new THREE.MeshStandardMaterial({ color: 0x991b1b })); br.door.position.set(0, 1.6, 15.2); backroomsGroup.add(br.door);
+  rebuildInteractiveList(); document.getElementById('staminaWrap').style.display = 'block';
+}
+
+function updateBackrooms(dt) {
+  if (br.inLobby) return;
+  const moving = keys['KeyW'] || keys['ArrowUp'] || autoWalk;
+  br.energy = moving && !br.hiding ? Math.max(0, br.energy - dt * 7) : Math.min(100, br.energy + dt * 15);
+  document.getElementById('staminaFill').style.width = br.energy + '%';
+  br.lightOrbs.forEach(o => { if (!o.userData.got && o.position.distanceTo(playerRig.position) < 1.8) { o.userData.got = true; o.visible = false; br.orbs++; if (br.orbs >= 3) { br.doorOpen = true; br.door.material.color.setHex(0x22c55e); } } });
+  if (!br.hiding && br.darkOrb) {
+    const dir = new THREE.Vector3().subVectors(playerRig.position, br.darkOrb.position); dir.y = 0; const dist = dir.length();
+    if (dist > 0.2) br.darkOrb.position.addScaledVector(dir.normalize(), 2.35 * dt);
+    if (dist < 1.25) { document.getElementById('staminaWrap').style.display = 'none'; setPills('', '💀 أمسكت بك كرة الظلام!'); setTimeout(enterBackroomsLobby, 1200); return; }
+  }
+  if (br.doorOpen && playerRig.position.distanceTo(br.door.position) < 2.1) {
+    const sec = Math.round((performance.now() - br.startMs) / 1000);
+    if (!bestBackroomsSec || sec < bestBackroomsSec) bestBackroomsSec = sec;
+    document.getElementById('staminaWrap').style.display = 'none'; setPills('', `🎉 هربت خلال ${sec} ثانية!`); setTimeout(enterBackroomsLobby, 1800); return;
+  }
+  setPills(br.doorOpen ? '🚪 الباب الأخضر انفتح! اهرب الآن' : 'اجمع ثلاث أضواء وبعدين دوّر على باب الخروج', `الأضواء: ${br.orbs} من 3` + (br.hiding ? ' (مختبئ)' : ''));
+}
+
+let pz = { lvl: 1, pieces: [], selected: null, boxGroup: null };
+const PIECE_SHAPES = [[[0,0,0],[1,0,0],[0,1,0]],[[0,0,0],[0,1,0],[0,2,0]],[[0,0,0],[1,0,0],[0,0,1]],[[0,0,0],[1,0,0],[2,0,0],[1,1,0]],[[0,0,0],[1,0,0],[1,1,0],[2,1,0]]];
+
+function openPuzzleLevelMenu() {
+  mode = 'puzzle'; launcherGroup.visible = false; windowsGroup.visible = false; keyboardGroup.visible = false; backroomsGroup.visible = false; puzzleGroup.visible = true;
+  applyEnvironment(camReady ? 'room' : currentEnvId);
+  while (puzzleGroup.children.length) puzzleGroup.remove(puzzleGroup.children[0]);
+  const Z = -2.7;
+  const header = makePillMesh('مكعبات - اختر المرحلة', 0.95, 0.16, true, () => {}); header.position.set(0, 2.45, Z); puzzleGroup.add(header);
+  for (let i = 1; i <= 20; i++) {
+    const col = (i - 1) % 5, row = Math.floor((i - 1) / 5), unlocked = i <= unlockedPuzzleLevel;
+    const btn = makeCircleIconMesh('', unlocked ? String(i) : '🔒', unlocked ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.55)', '#fff', 0.16, () => { if (unlocked) startPuzzleStage(i); });
+    btn.position.set((col - 2) * 0.42, 2.08 - row * 0.38, Z); puzzleGroup.add(btn);
+  }
+  const exitBtn = makePillMesh('✕ خروج', 0.55, 0.15, false, () => showLauncherTab('games')); exitBtn.position.set(0, 0.62, Z); puzzleGroup.add(exitBtn);
+  rebuildInteractiveList(); setPills('', '');
+}
+
+function startPuzzleStage(lvl) {
+  while (puzzleGroup.children.length) puzzleGroup.remove(puzzleGroup.children[0]);
+  playerRig.position.set(0, 1.6, 0);
+  pz = { lvl, pieces: [], selected: null, boxGroup: new THREE.Group() };
+  const Z = -2.4, cellS = 0.24;
+  pz.boxGroup.position.set(0, 1.55, Z);
+  pz.boxGroup.add(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(cellS*3, cellS*3, cellS*3)), new THREE.LineBasicMaterial({ color: 0xffffff })));
+  for (let x=-1;x<=1;x++) for (let y=-1;y<=1;y++) for (let z=-1;z<=1;z++) {
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, opacity: 0.6, transparent: true }));
+    dot.position.set(x*cellS, y*cellS, z*cellS); pz.boxGroup.add(dot);
+  }
+  const hitBox = new THREE.Mesh(new THREE.BoxGeometry(cellS*3.1, cellS*3.1, cellS*3.1), new THREE.MeshBasicMaterial({ color: 0xffffff, opacity: 0.06, transparent: true }));
+  hitBox.userData = { interactive: true, action: tryPlaceSelectedPiece }; pz.boxGroup.add(hitBox); puzzleGroup.add(pz.boxGroup);
+
+  const count = Math.min(2 + Math.floor((lvl - 1) / 6), 4), colors = [0x3b82f6, 0x22c55e, 0xf97316, 0xec4899];
+  for (let i = 0; i < count; i++) {
+    const shape = PIECE_SHAPES[(lvl + i) % PIECE_SHAPES.length], pGrp = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ color: colors[i % colors.length] });
+    shape.forEach(([sx, sy, sz]) => {
+      const cube = new THREE.Mesh(new THREE.BoxGeometry(cellS*0.94, cellS*0.94, cellS*0.94), mat); cube.position.set(sx*cellS, sy*cellS, sz*cellS);
+      cube.userData = { interactive: true, action: () => { if (!pGrp.userData.placed) { pz.selected = pGrp; setPills('تم اختيار القطعة! اضغط على الرقعة لوضعها', `المرحلة ${lvl}`); } } };
+      pGrp.add(cube);
+    });
+    const sideX = i % 2 === 0 ? -0.9 - Math.floor(i / 2) * 0.4 : 0.9 + Math.floor(i / 2) * 0.4;
+    pGrp.position.set(sideX, 1.45 + (i % 2) * 0.25, Z); pGrp.userData = { placed: false };
+    puzzleGroup.add(pGrp); pz.pieces.push(pGrp);
+  }
+  [['⊞', openPuzzleLevelMenu],['✕', () => showLauncherTab('games')],['💡', () => setPills('تلميح: دوّر القطعة ثم انظر للرقعة', `المرحلة ${lvl}`)],['↺ X', () => rotateSelected('x')],['↻ Y', () => rotateSelected('y')],['⟲', () => startPuzzleStage(lvl)]]
+    .forEach(([lbl, fn], idx) => { const b = makePillMesh(lbl, 0.24, 0.13, false, fn); b.position.set((idx - 2.5) * 0.26, 0.88, Z + 0.1); puzzleGroup.add(b); });
+  rebuildInteractiveList(); setPills('شيل قطعة وحطها بالرقعة. دوّرها بـ L1 و R1', `المرحلة ${lvl}`);
+}
+
+function rotateSelected(axis) { if (!pz.selected) return; if (axis === 'y') pz.selected.rotation.y += Math.PI / 2; else pz.selected.rotation.x += Math.PI / 2; }
+function tryPlaceSelectedPiece() {
+  if (!pz.selected || pz.selected.userData.placed) return;
+  pz.selected.userData.placed = true; const idx = pz.pieces.indexOf(pz.selected);
+  pz.selected.position.set((idx - 1) * 0.22 - 0.12, 1.35 + (idx % 2) * 0.22, -2.4); pz.selected = null;
+  if (pz.pieces.every(p => p.userData.placed)) {
+    unlockedPuzzleLevel = Math.max(unlockedPuzzleLevel, Math.min(20, pz.lvl + 1));
+    setPills(`🎉 أنهيت المرحلة ${pz.lvl}`, 'جاري فتح المرحلة التالية...');
+    setTimeout(() => pz.lvl < 20 ? startPuzzleStage(pz.lvl + 1) : openPuzzleLevelMenu(), 1000);
+  }
+}
+
+function setPills(topTxt, botTxt) {
+  const t = document.getElementById('pillHudTop'), b = document.getElementById('pillHudBottom'), bt = document.getElementById('pillBottomText');
+  t.style.display = topTxt ? 'block' : 'none'; t.textContent = topTxt;
+  b.style.display = botTxt ? 'block' : 'none'; bt.textContent = botTxt;
+}
+function toggleVR() { isVR = !isVR; document.getElementById('btnVR').classList.toggle('active', isVR); if (window.AndroidBridge) AndroidBridge.setVrMode(isVR); }
+function toggleWalk() { autoWalk = !autoWalk; document.getElementById('btnWalk').textContent = `مشي: ${autoWalk ? 'تشغيل' : 'إيقاف'}`; }
+
+async function startApp(vr) {
+  isVR = vr;
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') { try { await DeviceOrientationEvent.requestPermission(); } catch (e) {} }
+  await initCamera();
+  document.getElementById('startOverlay').style.display = 'none';
+  document.getElementById('topQuickBar').style.display = 'flex';
+  document.getElementById('btnVR').classList.toggle('active', isVR);
+  if (window.AndroidBridge) AndroidBridge.setVrMode(isVR);
+  started = true;
+}
+
+const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)), q0 = new THREE.Quaternion(), zee = new THREE.Vector3(0, 0, 1), eulerG = new THREE.Euler();
+function bindEvents() {
+  window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+  window.addEventListener('deviceorientation', (e) => {
+    if (e.alpha === null) return; hasGyro = true; const o = THREE.MathUtils.degToRad(window.orientation || 0);
+    eulerG.set(THREE.MathUtils.degToRad(e.beta), THREE.MathUtils.degToRad(e.alpha), -THREE.MathUtils.degToRad(e.gamma), 'YXZ');
+    camera.quaternion.setFromEuler(eulerG).multiply(q1).multiply(q0.setFromAxisAngle(zee, -o));
+  });
+  renderer.domElement.addEventListener('pointerdown', (e) => { dragging = true; px = e.clientX; py = e.clientY; });
+  window.addEventListener('pointerup', () => dragging = false);
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging || hasGyro) return; yaw -= (e.clientX - px) * 0.004; pitch = THREE.MathUtils.clamp(pitch - (e.clientY - py) * 0.004, -1.4, 1.4);
+    px = e.clientX; py = e.clientY; camera.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
+  });
+  window.addEventListener('keydown', (e) => keys[e.code] = true);
+  window.addEventListener('keyup', (e) => keys[e.code] = false);
+}
+
+let prevT = performance.now(), lastFrameFetch = 0, prevL1 = false, prevR1 = false, prevX = false;
+function loop() {
+  requestAnimationFrame(loop);
+  const now = performance.now(), dt = Math.min((now - prevT) / 1000, 0.1); prevT = now;
+
+  if (now - lastFrameFetch > 100 && openWins.length > 0 && window.AndroidBridge) {
+    lastFrameFetch = now;
+    openWins.forEach(w => {
+      if (!w.isGallery && !w.loadingFrame) {
+        w.loadingFrame = true;
+        w.imgLoader.onload = () => { w.ctx.drawImage(w.imgLoader, 0, 0, w.canvas.width, w.canvas.height); w.tex.needsUpdate = true; w.loadingFrame = false; };
+        w.imgLoader.onerror = () => { w.loadingFrame = false; };
+        w.imgLoader.src = `https://appassets.androidplatform.net/livewin/${w.id}?t=${now}`;
+      }
+    });
+  }
+
+  const pad = navigator.getGamepads ? navigator.getGamepads()[0] : null;
+  let btnX = false;
+  if (pad) {
+    const xNow = !!(pad.buttons[0] && pad.buttons[0].pressed); btnX = xNow && !prevX; prevX = xNow;
+    const l1 = !!(pad.buttons[4] && pad.buttons[4].pressed), r1 = !!(pad.buttons[5] && pad.buttons[5].pressed);
+    if (l1 && !prevL1 && mode === 'puzzle') rotateSelected('x');
+    if (r1 && !prevR1 && mode === 'puzzle') rotateSelected('y');
+    prevL1 = l1; prevR1 = r1;
+  }
+
+  let mx = pad && Math.abs(pad.axes[0]) > 0.2 ? pad.axes[0] : 0, mz = pad && Math.abs(pad.axes[1]) > 0.2 ? pad.axes[1] : 0;
+  if (keys['KeyW'] || keys['ArrowUp'] || autoWalk) mz = -1;
+  if (keys['KeyS'] || keys['ArrowDown']) mz = 1;
+  if (keys['KeyA'] || keys['ArrowLeft']) mx = -1;
+  if (keys['KeyD'] || keys['ArrowRight']) mx = 1;
+
+  if (mode === 'backrooms' && !br.inLobby && !br.hiding && (mx !== 0 || mz !== 0)) {
+    const f = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); f.y = 0; f.normalize();
+    const r = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0,1,0)).normalize();
+    const spd = br.energy > 12 ? 4.0 : 2.1;
+    const nxt = playerRig.position.clone().addScaledVector(f, -mz * spd * dt).addScaledVector(r, mx * spd * dt);
+    if (!br.walls.some(w => Math.abs(nxt.x - w.x) < w.hw && Math.abs(nxt.z - w.z) < w.hd)) playerRig.position.copy(nxt);
+  }
+
+  if (started) {
+    raycaster.setFromCamera(centerNDC, camera);
+    const hits = raycaster.intersectObjects(interactiveObjects, false);
+    if (hits.length > 0) {
+      const hit = hits[0], target = hit.object;
+      if (gazedMesh !== target) { gazedMesh = target; gazeTime = 0; }
+      gazeTime += dt; reticleFill.visible = true;
+      const s = 0.6 + (gazeTime / GAZE_CLICK_SEC) * 0.85; reticleFill.scale.set(s, s, 1);
+      if (gazeTime >= GAZE_CLICK_SEC || btnX) { gazeTime = -0.6; if (target.userData.action) target.userData.action(hit); }
+    } else { gazedMesh = null; gazeTime = 0; reticleFill.visible = false; }
+  }
+
+  if (mode === 'backrooms') updateBackrooms(dt);
+
+  const w = window.innerWidth, h = window.innerHeight;
+  if (!isVR) {
+    renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h); renderer.render(scene, camera);
+  } else {
+    renderer.setScissorTest(true); camera.updateMatrixWorld(); stereoCam.update(camera);
+    const half = Math.floor(w / 2);
+    renderer.setViewport(0, 0, half, h); renderer.setScissor(0, 0, half, h); renderer.render(scene, stereoCam.cameraL);
+    renderer.setViewport(half, 0, half, h); renderer.setScissor(half, 0, half, h); renderer.render(scene, stereoCam.cameraR);
+  }
+}
+
+init();
+</script>
+</body>
+</html>

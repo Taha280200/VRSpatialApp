@@ -1,0 +1,339 @@
+package com.vrar.spatialhub
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.*
+import android.os.*
+import android.view.*
+import android.webkit.*
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewAssetLoader
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var offscreenContainer: FrameLayout
+    private lateinit var mainWebView: WebView
+    private lateinit var liveLeftContainer: FrameLayout
+    private lateinit var liveRightMirror: MirrorOverlayView
+
+    private val winMap = ConcurrentHashMap<String, OffscreenWin>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val jpegExecutor = Executors.newSingleThreadExecutor()
+    private var isVrSplitActive = false
+    private var liveOverlayWinId: String? = null
+
+    data class OffscreenWin(
+        val id: String,
+        val webView: WebView,
+        val width: Int,
+        val height: Int,
+        val bitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888),
+        val canvas: Canvas = Canvas(bitmap),
+        @Volatile var jpegBytes: ByteArray? = null,
+        @Volatile var compressing: Boolean = false
+    )
+
+    private val captureRunnable = object : Runnable {
+        override fun run() {
+            winMap.values.forEach { win ->
+                if (!win.compressing && win.id != liveOverlayWinId) {
+                    win.webView.draw(win.canvas)
+                    win.compressing = true
+                    val copy = win.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    jpegExecutor.execute {
+                        try {
+                            val out = ByteArrayOutputStream()
+                            copy.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                            win.jpegBytes = out.toByteArray()
+                        } finally {
+                            copy.recycle()
+                            win.compressing = false
+                        }
+                    }
+                }
+            }
+            mainHandler.postDelayed(this, 85)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestMissingPermissions()
+        enableImmersiveFullscreen()
+
+        rootLayout = FrameLayout(this)
+        setContentView(rootLayout)
+
+        offscreenContainer = FrameLayout(this)
+        rootLayout.addView(offscreenContainer, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        mainWebView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.allowFileAccess = true
+            setBackgroundColor(Color.BLACK)
+        }
+
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        mainWebView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val path = request.url.path ?: ""
+                if (path.startsWith("/livewin/")) {
+                    val id = path.removePrefix("/livewin/").substringBefore("?")
+                    val bytes = winMap[id]?.jpegBytes ?: return null
+                    return WebResourceResponse(
+                        "image/jpeg", null, 200, "OK",
+                        mapOf("Cache-Control" to "no-store"),
+                        ByteArrayInputStream(bytes)
+                    )
+                }
+                return assetLoader.shouldInterceptRequest(request.url)
+            }
+        }
+
+        mainWebView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread { request.grant(request.resources) }
+            }
+        }
+
+        mainWebView.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
+        rootLayout.addView(mainWebView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        liveLeftContainer = FrameLayout(this).apply { visibility = View.GONE }
+        rootLayout.addView(liveLeftContainer)
+
+        liveRightMirror = MirrorOverlayView(this, liveLeftContainer).apply { visibility = View.GONE }
+        rootLayout.addView(liveRightMirror)
+
+        mainWebView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+        mainHandler.post(captureRunnable)
+    }
+
+    inner class AndroidBridge {
+        @JavascriptInterface
+        fun setVrMode(enabled: Boolean) {
+            runOnUiThread {
+                isVrSplitActive = enabled
+                updateLiveOverlayLayout()
+            }
+        }
+
+        @SuppressLint("SetJavaScriptEnabled")
+        @JavascriptInterface
+        fun openWebWindow(id: String, url: String, portrait: Boolean) {
+            runOnUiThread {
+                closeWebWindowInternal(id)
+                val w = if (portrait) 460 else 720
+                val h = if (portrait) 720 else 450
+                val wv = WebView(this@MainActivity).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.userAgentString = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                    webViewClient = WebViewClient()
+                    loadUrl(url)
+                }
+                offscreenContainer.addView(wv, FrameLayout.LayoutParams(w, h))
+                winMap[id] = OffscreenWin(id, wv, w, h)
+            }
+        }
+
+        @JavascriptInterface
+        fun closeWebWindow(id: String) {
+            runOnUiThread { closeWebWindowInternal(id) }
+        }
+
+        @JavascriptInterface
+        fun tapWebWindow(id: String, u: Float, v: Float) {
+            runOnUiThread {
+                val win = winMap[id] ?: return@runOnUiThread
+                val x = u * win.width
+                val y = (1f - v) * win.height
+                val now = SystemClock.uptimeMillis()
+                win.webView.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0))
+                win.webView.dispatchTouchEvent(MotionEvent.obtain(now, now + 45, MotionEvent.ACTION_UP, x, y, 0))
+            }
+        }
+
+        @JavascriptInterface
+        fun scrollWebWindow(id: String, dy: Int) {
+            runOnUiThread { winMap[id]?.webView?.scrollBy(0, dy) }
+        }
+
+        @JavascriptInterface
+        fun navWebWindow(id: String, action: String) {
+            runOnUiThread {
+                val wv = winMap[id]?.webView ?: return@runOnUiThread
+                when (action) {
+                    "back" -> if (wv.canGoBack()) wv.goBack()
+                    "forward" -> if (wv.canGoForward()) wv.goForward()
+                    "reload" -> wv.reload()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun loadUrlInWindow(id: String, url: String) {
+            runOnUiThread { winMap[id]?.webView?.loadUrl(url) }
+        }
+
+        @JavascriptInterface
+        fun typeInWindow(id: String, text: String) {
+            runOnUiThread {
+                val wv = winMap[id]?.webView ?: return@runOnUiThread
+                if (text == "__BACKSPACE__") {
+                    wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                    wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+                } else if (text == "__ENTER__") {
+                    wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                    wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                } else {
+                    val escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+                    wv.evaluateJavascript(
+                        """
+                        (function(){
+                          var el = document.activeElement;
+                          if(el && (el.tagName==='INPUT' || el.tagName==='TEXTAREA' || el.isContentEditable)){
+                            if(el.isContentEditable){ el.innerText += '$escaped'; }
+                            else { el.value += '$escaped'; }
+                            el.dispatchEvent(new Event('input', {bubbles:true}));
+                          }
+                        })();
+                        """.trimIndent(), null
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun toggleLiveVideoOverlay(id: String) {
+            runOnUiThread {
+                val win = winMap[id] ?: return@runOnUiThread
+                if (liveOverlayWinId == id) {
+                    liveLeftContainer.removeAllViews()
+                    liveLeftContainer.visibility = View.GONE
+                    liveRightMirror.visibility = View.GONE
+                    (win.webView.parent as? ViewGroup)?.removeView(win.webView)
+                    offscreenContainer.addView(win.webView, FrameLayout.LayoutParams(win.width, win.height))
+                    liveOverlayWinId = null
+                } else {
+                    liveOverlayWinId = id
+                    liveLeftContainer.removeAllViews()
+                    (win.webView.parent as? ViewGroup)?.removeView(win.webView)
+                    val card = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setBackgroundColor(Color.parseColor("#E60F172A"))
+                        setPadding(8, 8, 8, 8)
+                    }
+                    val closeBtn = Button(this@MainActivity).apply {
+                        text = "العودة للشاشة المنحنية 3D ✖"
+                        setOnClickListener { toggleLiveVideoOverlay(id) }
+                    }
+                    card.addView(closeBtn)
+                    card.addView(win.webView, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT
+                    ))
+                    liveLeftContainer.addView(card, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+                    ))
+                    liveLeftContainer.visibility = View.VISIBLE
+                    updateLiveOverlayLayout()
+                }
+            }
+        }
+    }
+
+    private fun updateLiveOverlayLayout() {
+        if (liveOverlayWinId == null) return
+        val totalW = rootLayout.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = (rootLayout.height * 0.78).toInt()
+        val topM = (rootLayout.height - h) / 2
+        if (isVrSplitActive) {
+            val half = totalW / 2
+            liveLeftContainer.layoutParams = FrameLayout.LayoutParams(half - 24, h).apply {
+                leftMargin = 12; topMargin = topM
+            }
+            liveRightMirror.layoutParams = FrameLayout.LayoutParams(half - 24, h).apply {
+                leftMargin = half + 12; topMargin = topM
+            }
+            liveRightMirror.visibility = View.VISIBLE
+        } else {
+            val w = (totalW * 0.72).toInt()
+            liveLeftContainer.layoutParams = FrameLayout.LayoutParams(w, h).apply {
+                leftMargin = (totalW - w) / 2; topMargin = topM
+            }
+            liveRightMirror.visibility = View.GONE
+        }
+    }
+
+    private fun closeWebWindowInternal(id: String) {
+        if (liveOverlayWinId == id) {
+            liveLeftContainer.removeAllViews()
+            liveLeftContainer.visibility = View.GONE
+            liveRightMirror.visibility = View.GONE
+            liveOverlayWinId = null
+        }
+        winMap.remove(id)?.let { win ->
+            (win.webView.parent as? ViewGroup)?.removeView(win.webView)
+            win.webView.destroy()
+            win.bitmap.recycle()
+        }
+    }
+
+    class MirrorOverlayView(context: Context, private val source: View) : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (visibility == VISIBLE) {
+                source.draw(canvas)
+                postInvalidateOnAnimation()
+            }
+        }
+    }
+
+    private fun requestMissingPermissions() {
+        val perms = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        val missing = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
+    }
+
+    private fun enableImmersiveFullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(captureRunnable)
+        winMap.keys.toList().forEach { closeWebWindowInternal(it) }
+        super.onDestroy()
+    }
+}
