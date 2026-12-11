@@ -69,64 +69,74 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestMissingPermissions()
-        enableImmersiveFullscreen()
+        try {
+            rootLayout = FrameLayout(this)
+            setContentView(rootLayout)
 
-        rootLayout = FrameLayout(this)
-        setContentView(rootLayout)
+            requestMissingPermissions()
+            rootLayout.post { enableImmersiveFullscreen() }
 
-        offscreenContainer = FrameLayout(this)
-        rootLayout.addView(offscreenContainer, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
+            offscreenContainer = FrameLayout(this)
+            rootLayout.addView(offscreenContainer, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            ))
 
-        mainWebView = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            settings.allowFileAccess = true
-            setBackgroundColor(Color.BLACK)
-        }
+            mainWebView = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.allowFileAccess = true
+                setBackgroundColor(Color.BLACK)
+            }
 
-        val assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
+            val assetLoader = WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+                .build()
 
-        mainWebView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                val path = request.url.path ?: ""
-                if (path.startsWith("/livewin/")) {
-                    val id = path.removePrefix("/livewin/").substringBefore("?")
-                    val bytes = winMap[id]?.jpegBytes ?: return null
-                    return WebResourceResponse(
-                        "image/jpeg", null, 200, "OK",
-                        mapOf("Cache-Control" to "no-store"),
-                        ByteArrayInputStream(bytes)
-                    )
+            mainWebView.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val path = request.url.path ?: ""
+                    if (path.startsWith("/livewin/")) {
+                        val id = path.removePrefix("/livewin/").substringBefore("?")
+                        val bytes = winMap[id]?.jpegBytes ?: return null
+                        return WebResourceResponse(
+                            "image/jpeg", null, 200, "OK",
+                            mapOf("Cache-Control" to "no-store"),
+                            ByteArrayInputStream(bytes)
+                        )
+                    }
+                    return assetLoader.shouldInterceptRequest(request.url)
                 }
-                return assetLoader.shouldInterceptRequest(request.url)
             }
-        }
 
-        mainWebView.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) {
-                runOnUiThread { request.grant(request.resources) }
+            mainWebView.webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    runOnUiThread { request.grant(request.resources) }
+                }
             }
+
+            mainWebView.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
+            rootLayout.addView(mainWebView, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+
+            liveLeftContainer = FrameLayout(this).apply { visibility = View.GONE }
+            rootLayout.addView(liveLeftContainer)
+
+            liveRightMirror = MirrorOverlayView(this, liveLeftContainer).apply { visibility = View.GONE }
+            rootLayout.addView(liveRightMirror)
+
+            mainWebView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+            mainHandler.post(captureRunnable)
+        } catch (t: Throwable) {
+            val tv = TextView(this).apply {
+                setTextColor(Color.RED)
+                setBackgroundColor(Color.BLACK)
+                setPadding(32, 32, 32, 32)
+                text = "Error:\n${t.stackTraceToString()}"
+            }
+            setContentView(ScrollView(this).apply { addView(tv) })
         }
-
-        mainWebView.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
-        rootLayout.addView(mainWebView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        liveLeftContainer = FrameLayout(this).apply { visibility = View.GONE }
-        rootLayout.addView(liveLeftContainer)
-
-        liveRightMirror = MirrorOverlayView(this, liveLeftContainer).apply { visibility = View.GONE }
-        rootLayout.addView(liveRightMirror)
-
-        mainWebView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
-        mainHandler.post(captureRunnable)
     }
 
     inner class AndroidBridge {
