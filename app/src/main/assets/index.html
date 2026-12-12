@@ -257,146 +257,6 @@ function showLauncherTab(tab) {
   applyEnvironment(currentEnvId); buildLauncher(); setPills('', '');
 }
 
-function buildLauncher() {
-  while (launcherGroup.children.length) launcherGroup.remove(launcherGroup.children[0]);
-  const Z = -2.75;
-  const t1 = makePillMesh('⊞ المواقع', 0.62, 0.16, activeTab === 'apps', () => showLauncherTab('apps'));
-  const t2 = makePillMesh('🏔 البيئات', 0.62, 0.16, activeTab === 'envs', () => showLauncherTab('envs'));
-  const t3 = makePillMesh('🎮 الألعاب', 0.62, 0.16, activeTab === 'games', () => showLauncherTab('games'));
-  t1.position.set(-0.68, 2.38, Z); t2.position.set(0, 2.38, Z); t3.position.set(0.68, 2.38, Z);
-  launcherGroup.add(t1, t2, t3);
-
-  if (activeTab === 'apps') {
-    SITES.forEach((s, i) => {
-      const col = i % 5, row = Math.floor(i / 5);
-      const icon = makeCircleIconMesh(s.name, s.sym, s.bg, s.fg, 0.21, () => s.url === '__GALLERY__' ? openGalleryPicker() : openCurvedWebWindow(s.name, s.url));
-      icon.position.set((col - 2) * 0.48, 1.92 - row * 0.50, Z); launcherGroup.add(icon);
-    });
-  } else if (activeTab === 'envs') {
-    ENVS.forEach((e, i) => {
-      const col = i % 4, row = Math.floor(i / 4);
-      const icon = makeCircleIconMesh(e.name, e.sym, e.bg, '#fff', 0.22, () => applyEnvironment(e.id));
-      icon.position.set((col - 1.5) * 0.52, 1.92 - row * 0.54, Z); launcherGroup.add(icon);
-    });
-  } else {
-    const g1 = makeCircleIconMesh('Backrooms', '🚪', '#1c1917', '#facc15', 0.28, enterBackroomsLobby);
-    const g2 = makeCircleIconMesh('مكعبات (20)', '🧊', '#1e293b', '#38bdf8', 0.28, openPuzzleLevelMenu);
-    g1.position.set(-0.42, 1.72, Z); g2.position.set(0.42, 1.72, Z); launcherGroup.add(g1, g2);
-  }
-
-  const btnRecenter = makePillMesh('⌖ رتب قدامي', 0.65, 0.16, false, recenterMenu);
-  const btnHide = makePillMesh('✕ خروج', 0.55, 0.16, false, () => { launcherGroup.visible = false; rebuildInteractiveList(); });
-  btnRecenter.position.set(-0.35, 0.96, Z); btnHide.position.set(0.32, 0.96, Z);
-  launcherGroup.add(btnRecenter, btnHide);
-  rebuildInteractiveList();
-}
-
-function recenterMenu() {
-  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-  const angle = Math.atan2(-dir.x, -dir.z);
-  launcherGroup.rotation.y = angle; windowsGroup.rotation.y = angle; keyboardGroup.rotation.y = angle;
-}
-
-function openCurvedWebWindow(title, url) {
-  launcherGroup.visible = false;
-  const id = 'win_' + (++winCounter);
-  const angle = [0, 38, -38][(openWins.length) % 3];
-  if (window.AndroidBridge && window.AndroidBridge.openWebWindow) window.AndroidBridge.openWebWindow(id, url, true);
-
-  const canvas = document.createElement('canvas'); canvas.width = 460; canvas.height = 720;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#0f172a'; ctx.fillRect(0,0,460,720); ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
-  ctx.font = 'bold 34px Segoe UI'; ctx.fillText('جاري فتح ' + title + '...', 230, 350);
-
-  const tex = new THREE.CanvasTexture(canvas); tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = -1; tex.offset.x = 1;
-  const grp = new THREE.Group(); grp.rotation.y = THREE.MathUtils.degToRad(angle);
-  const R = 3.1, arc = 0.46, H = 1.95;
-  const screenMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(R, R, H, 28, 1, true, Math.PI - arc / 2, arc),
-    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
-  );
-  screenMesh.position.y = 1.85;
-  screenMesh.userData = { interactive: true, action: (hit) => { if (hit && hit.uv && window.AndroidBridge) AndroidBridge.tapWebWindow(id, 1 - hit.uv.x, hit.uv.y); } };
-  grp.add(screenMesh);
-
-  const cTR = makePillMesh('↗ تكبير', 0.36, 0.11, true, () => scaleWin(id, 0.14)); cTR.position.set(0.68, 2.86, -R + 0.05);
-  const cBL = makePillMesh('↙ تصغير', 0.36, 0.11, false, () => scaleWin(id, -0.14)); cBL.position.set(-0.68, 0.88, -R + 0.05);
-  grp.add(cTR, cBL);
-
-  const btns = [
-    ['<', () => AndroidBridge?.navWebWindow(id, 'back')],
-    ['↻', () => AndroidBridge?.navWebWindow(id, 'reload')],
-    ['🎙', () => voiceSearchIntoWindow(id)],
-    ['⌨', () => toggleKeyboardForWindow(id)],
-    ['📺 حي', () => AndroidBridge?.toggleLiveVideoOverlay(id)],
-    ['✖', () => closeWin(id)]
-  ];
-  btns.forEach(([lbl, fn], idx) => { const b = makePillMesh(lbl, 0.22, 0.12, false, fn); b.position.set((idx - 2.5) * 0.24, 0.72, -R + 0.08); grp.add(b); });
-
-  windowsGroup.add(grp);
-  openWins.push({ id, grp, screenMesh, tex, canvas, ctx, scale: 1.0, imgLoader: new Image(), isGallery: false });
-  rebuildInteractiveList();
-}
-
-function scaleWin(id, delta) { const w = openWins.find(x => x.id === id); if (!w) return; w.scale = THREE.MathUtils.clamp(w.scale + delta, 0.6, 1.55); w.grp.scale.setScalar(w.scale); }
-function closeWin(id) {
-  const idx = openWins.findIndex(x => x.id === id); if (idx === -1) return;
-  const w = openWins[idx]; if (w.videoEl) w.videoEl.pause();
-  windowsGroup.remove(w.grp); openWins.splice(idx, 1);
-  if (window.AndroidBridge) AndroidBridge.closeWebWindow(id);
-  if (activeKbWinId === id) { keyboardGroup.visible = false; activeKbWinId = null; }
-  rebuildInteractiveList();
-}
-
-function openGalleryPicker() {
-  const input = document.getElementById('mediaInput');
-  input.onchange = (e) => {
-    const f = e.target.files[0]; if (!f) return; launcherGroup.visible = false;
-    const id = 'gal_' + (++winCounter), url = URL.createObjectURL(f), grp = new THREE.Group(), R = 3.2;
-    let tex, videoEl = null;
-    if (f.type.startsWith('video/')) {
-      videoEl = document.createElement('video'); videoEl.src = url; videoEl.loop = true; videoEl.playsInline = true; videoEl.play();
-      tex = new THREE.VideoTexture(videoEl);
-    } else { const img = new Image(); img.src = url; tex = new THREE.Texture(img); img.onload = () => { tex.needsUpdate = true; }; }
-    tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = -1; tex.offset.x = 1;
-    const screenMesh = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 1.65, 32, 1, true, Math.PI - 0.425, 0.85), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
-    screenMesh.position.y = 1.85; grp.add(screenMesh);
-    [
-      makePillMesh('▶/⏸', 0.26, 0.12, false, () => { if (videoEl) videoEl.paused ? videoEl.play() : videoEl.pause(); }),
-      makePillMesh('🔊', 0.22, 0.12, false, () => { if (videoEl) videoEl.muted = !videoEl.muted; }),
-      makePillMesh('+', 0.20, 0.12, false, () => scaleWin(id, 0.15)),
-      makePillMesh('-', 0.20, 0.12, false, () => scaleWin(id, -0.15)),
-      makePillMesh('✖', 0.22, 0.12, false, () => closeWin(id))
-    ].forEach((b, i) => { b.position.set((i - 2) * 0.26, 0.88, -R + 0.08); grp.add(b); });
-    windowsGroup.add(grp); openWins.push({ id, grp, screenMesh, tex, scale: 1, isGallery: true, videoEl }); rebuildInteractiveList();
-  };
-  input.click();
-}
-
-function toggleKeyboardForWindow(winId) {
-  if (activeKbWinId === winId && keyboardGroup.visible) { keyboardGroup.visible = false; activeKbWinId = null; rebuildInteractiveList(); return; }
-  activeKbWinId = winId; buildKeyboardUI(); keyboardGroup.visible = true; rebuildInteractiveList();
-}
-
-function buildKeyboardUI() {
-  while (keyboardGroup.children.length) keyboardGroup.remove(keyboardGroup.children[0]);
-  const rows = kbLang === 'ar'
-    ? [['ض','ص','ث','ق','ف','غ','ع','ه','خ','ح','ج','د'],['ش','س','ي','ب','ل','ا','ت','ن','م','ك','ط'],['ئ','ء','ؤ','ر','لا','ى','ة','و','ز','ظ']]
-    : [['q','w','e','r','t','y','u','i','o','p'],['a','s','d','f','g','h','j','k','l'],['z','x','c','v','b','n','m','.','/']];
-  const Z = -2.45;
-  rows.forEach((r, ri) => r.forEach((ch, ci) => {
-    const btn = makePillMesh(ch, 0.14, 0.11, false, () => AndroidBridge?.typeInWindow(activeKbWinId, ch));
-    btn.position.set((ci - (r.length - 1) / 2) * 0.15, 0.56 - ri * 0.12, Z); keyboardGroup.add(btn);
-  }));
-  const bLang = makePillMesh(kbLang === 'ar' ? 'EN' : 'عربي', 0.22, 0.11, false, () => { kbLang = kbLang === 'ar' ? 'en' : 'ar'; buildKeyboardUI(); rebuildInteractiveList(); });
-  const bSpace = makePillMesh('مسافة', 0.55, 0.11, false, () => AndroidBridge?.typeInWindow(activeKbWinId, ' '));
-  const bBack = makePillMesh('⌫', 0.22, 0.11, false, () => AndroidBridge?.typeInWindow(activeKbWinId, '__BACKSPACE__'));
-  const bEnter = makePillMesh('↵ بحث', 0.26, 0.11, true, () => AndroidBridge?.typeInWindow(activeKbWinId, '__ENTER__'));
-  const bMic = makeCircleIconMesh('', '🎙', '#0ea5e9', '#fff', 0.08, () => voiceSearchIntoWindow(activeKbWinId));
-  bLang.position.set(-0.62, 0.20, Z); bSpace.position.set(-0.18, 0.20, Z); bBack.position.set(0.26, 0.20, Z); bEnter.position.set(0.54, 0.20, Z); bMic.position.set(0.78, 0.20, Z);
-  keyboardGroup.add(bLang, bSpace, bBack, bEnter, bMic);
-}
-
 function voiceSearchIntoWindow(winId) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) return;
   const rec = new SR(); rec.lang = 'ar-IQ'; setPills('🎙️ تحدث الآن...', '');
@@ -596,17 +456,7 @@ function loop() {
   requestAnimationFrame(loop);
   const now = performance.now(), dt = Math.min((now - prevT) / 1000, 0.1); prevT = now;
 
-  if (now - lastFrameFetch > 100 && openWins.length > 0 && window.AndroidBridge) {
-    lastFrameFetch = now;
-    openWins.forEach(w => {
-      if (!w.isGallery && !w.loadingFrame) {
-        w.loadingFrame = true;
-        w.imgLoader.onload = () => { w.ctx.drawImage(w.imgLoader, 0, 0, w.canvas.width, w.canvas.height); w.tex.needsUpdate = true; w.loadingFrame = false; };
-        w.imgLoader.onerror = () => { w.loadingFrame = false; };
-        w.imgLoader.src = `https://appassets.androidplatform.net/livewin/${w.id}?t=${now}`;
-      }
-    });
-  }
+  fetchFrames(now);
 
   const pad = navigator.getGamepads ? navigator.getGamepads()[0] : null;
   let btnX = false;
@@ -632,17 +482,7 @@ function loop() {
     if (!br.walls.some(w => Math.abs(nxt.x - w.x) < w.hw && Math.abs(nxt.z - w.z) < w.hd)) playerRig.position.copy(nxt);
   }
 
-  if (started) {
-    raycaster.setFromCamera(centerNDC, camera);
-    const hits = raycaster.intersectObjects(interactiveObjects, false);
-    if (hits.length > 0) {
-      const hit = hits[0], target = hit.object;
-      if (gazedMesh !== target) { gazedMesh = target; gazeTime = 0; }
-      gazeTime += dt; reticleFill.visible = true;
-      const s = 0.6 + (gazeTime / GAZE_CLICK_SEC) * 0.85; reticleFill.scale.set(s, s, 1);
-      if (gazeTime >= GAZE_CLICK_SEC || btnX) { gazeTime = -0.6; if (target.userData.action) target.userData.action(hit); }
-    } else { gazedMesh = null; gazeTime = 0; reticleFill.visible = false; }
-  }
+  if (started) { updateScreens(dt, btnX); updateGaze(dt, btnX); }
 
   if (mode === 'backrooms') updateBackrooms(dt);
 
@@ -655,6 +495,373 @@ function loop() {
     renderer.setViewport(0, 0, half, h); renderer.setScissor(0, 0, half, h); renderer.render(scene, stereoCam.cameraL);
     renderer.setViewport(half, 0, half, h); renderer.setScissor(half, 0, half, h); renderer.render(scene, stereoCam.cameraR);
   }
+}
+
+// ================= نظام الشاشات v2 =================
+const DIST = 2.6, EYE = 1.6, SCREEN_H = 1.75;
+let held = null, dockGroup = null, gazeLock = false, lastUV = null, eatX = false;
+
+function cvs(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
+function canvasTex(c) { const t = new THREE.CanvasTexture(c); t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t; }
+function flat(tex, w, h) { return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false })); }
+function clickable(m, action, extra) { m.userData = Object.assign({ interactive: true, action, hover: 0 }, extra || {}); return m; }
+function gazeDir() { return camera.getWorldDirection(new THREE.Vector3()); }
+function gazeAngles() { const d = gazeDir(); return { yaw: Math.atan2(-d.x, -d.z), pitch: Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) }; }
+function wrapAngle(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
+function disposeTree(o) { o.traverse(n => { if (n.geometry) n.geometry.dispose(); if (n.material) { if (n.material.map) n.material.map.dispose(); n.material.dispose(); } }); }
+function emptyGroup(g) { while (g.children.length) { const c = g.children[0]; g.remove(c); disposeTree(c); } }
+
+// سطح منحني مدوّر الزوايا، مركز انحنائه عند المشاهد
+function curvedRect(w, h, r, R) {
+  r = Math.min(r, w / 2, h / 2);
+  const xs = [];
+  for (let i = 0; i <= 10; i++) { const d = r * (1 - Math.cos(i / 10 * Math.PI / 2)); xs.push(-w / 2 + d, w / 2 - d); }
+  for (let i = 1; i < 32; i++) { const x = -w / 2 + r + (w - 2 * r) * i / 32; xs.push(x); }
+  xs.sort((a, b) => a - b);
+  const pos = [], uv = [], idx = [];
+  xs.forEach((x, i) => {
+    const dx = Math.max(0, Math.abs(x) - (w / 2 - r));
+    const half = h / 2 - r + Math.sqrt(Math.max(0, r * r - dx * dx));
+    const px = R * Math.sin(x / R), pz = R - R * Math.cos(x / R);
+    pos.push(px, -half, pz, px, half, pz);
+    const u = (x + w / 2) / w;
+    uv.push(u, (h / 2 - half) / h, u, (h / 2 + half) / h);
+    if (i < xs.length - 1) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+function onCurve(m, x, y, lift) { m.position.set(DIST * Math.sin(x / DIST), y, DIST - DIST * Math.cos(x / DIST) + (lift || 0)); m.rotation.y = -x / DIST; }
+
+function drawIcon(g, name, x, y, s, color) {
+  g.save(); g.translate(x, y); g.scale(s / 24, s / 24);
+  g.strokeStyle = g.fillStyle = color; g.lineWidth = 2.2; g.lineCap = g.lineJoin = 'round';
+  const line = (...p) => { g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.stroke(); };
+  const circ = (cx, cy, r, a, b) => { g.beginPath(); g.arc(cx, cy, r, a === undefined ? 0 : a, b === undefined ? Math.PI * 2 : b); g.stroke(); };
+  if (name === 'down') line(-7, -3, 0, 4, 7, -3);
+  else if (name === 'up') line(-7, 3, 0, -4, 7, 3);
+  else if (name === 'back') line(3, -7, -4, 0, 3, 7);
+  else if (name === 'fwd') line(-3, -7, 4, 0, -3, 7);
+  else if (name === 'live') { roundRect(g, -9, -6, 18, 12, 2); g.stroke(); }
+  else if (name === 'mic') { roundRect(g, -3, -10, 6, 12, 3); g.stroke(); circ(0, -2, 7, 0, Math.PI); line(0, 5, 0, 10); }
+  else if (name === 'search') { circ(-2, -2, 7); line(3, 3, 9, 9); }
+  else if (name === 'reload') { circ(0, 0, 8, 0.3, 5.5); line(7, -10, 6, -5, 1, -6); }
+  else if (name === 'close') { line(-6, -6, 6, 6); line(6, -6, -6, 6); }
+  else if (name === 'pause') { line(-4, -7, -4, 7); line(4, -7, 4, 7); }
+  else if (name === 'play') { g.beginPath(); g.moveTo(-5, -8); g.lineTo(8, 0); g.lineTo(-5, 8); g.closePath(); g.fill(); }
+  else if (name === 'expand') { line(2, -8, 8, -8, 8, -2); line(8, -8, 2, -2); line(-2, 8, -8, 8, -8, 2); line(-8, 8, -2, 2); }
+  else if (name === 'vol' || name === 'mute') { line(-9, -4, -5, -4, 0, -9, 0, 9, -5, 4, -9, 4, -9, -4); if (name === 'vol') circ(1, 0, 7, -0.8, 0.8); else { line(4, -4, 10, 4); line(10, -4, 4, 4); } }
+  else if (name === 'grid') [[-8, -8], [2, -8], [-8, 2], [2, 2]].forEach(([a, b]) => { roundRect(g, a, b, 6, 6, 1.5); g.stroke(); });
+  else if (name === 'mountain') line(-10, 7, -2, -6, 3, 2, 5, -1, 10, 7, -10, 7);
+  else if (name === 'games') { roundRect(g, -10, -6, 20, 12, 6); g.stroke(); line(-7, 0, -3, 0); line(-5, -2, -5, 2); circ(5, 0, 1); }
+  else if (name === 'target') { circ(0, 0, 4); [[0,-10,0,-7],[0,7,0,10],[-10,0,-7,0],[7,0,10,0]].forEach(p => line(...p)); }
+  g.restore();
+}
+
+function roundBtn(icon, size, action, opts) {
+  opts = opts || {};
+  const [c, g] = cvs(128, 128);
+  if (opts.bg) { g.beginPath(); g.arc(64, 64, 60, 0, Math.PI * 2); g.fillStyle = opts.bg; g.fill(); }
+  if (opts.text) { g.fillStyle = opts.color || '#fff'; g.font = 'bold 46px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(opts.text, 64, 66); }
+  else drawIcon(g, icon, 64, 64, 62, opts.color || '#fff');
+  return clickable(flat(canvasTex(c), size, size), action, opts.user);
+}
+function glass(w, h) {
+  const [c, g] = cvs(Math.round(w * 800), Math.round(h * 800));
+  roundRect(g, 2, 2, c.width - 4, c.height - 4, c.height / 2 - 2);
+  g.fillStyle = 'rgba(62,62,68,0.82)'; g.fill(); g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 2; g.stroke();
+  return flat(canvasTex(c), w, h);
+}
+
+// ---------- النافذة ----------
+function createWindow(id, w, h, buttons) {
+  const n = openWins.length, a = gazeAngles();
+  const grp = new THREE.Group(); grp.rotation.order = 'YXZ'; grp.position.y = EYE;
+  let yawT = a.yaw;
+  for (const off of [0, 0.62, -0.62, 1.24, -1.24, 1.86]) { yawT = a.yaw + off; if (!openWins.some(o => Math.abs(wrapAngle(o.yawT - yawT)) < 0.45)) break; }
+  grp.rotation.y = yawT;
+  const panel = new THREE.Group(); panel.position.z = -DIST; grp.add(panel);
+  const [c, ctx] = cvs(w > h ? 1280 : 720, w > h ? 720 : 1280);
+  ctx.fillStyle = '#111114'; ctx.fillRect(0, 0, c.width, c.height);
+  const tex = canvasTex(c);
+  const screen = new THREE.Mesh(curvedRect(w, h, 0.06, DIST), new THREE.MeshBasicMaterial({ map: tex }));
+  panel.add(screen);
+  const win = { id, grp, panel, screenMesh: screen, canvas: c, ctx, tex, w, h, scale: 0.85, scaleT: 1, yawT, pitchT: 0, num: n, lastFetch: 0 };
+
+  const bar = new THREE.Group(); grp.add(bar); win.bar = bar;
+  const step = 0.125, tw = buttons.length * step + 0.1;
+  bar.add(glass(tw, 0.14));
+  buttons.forEach((b, i) => { b.position.set((i - (buttons.length - 1) / 2) * step, 0, 0.01); bar.add(b); });
+  win.buttons = buttons;
+
+  const [hc, hg] = cvs(256, 48); roundRect(hg, 8, 14, 240, 20, 10); hg.fillStyle = 'rgba(255,255,255,0.85)'; hg.fill();
+  const handle = clickable(flat(canvasTex(hc), 0.46, 0.086), () => toggleHold(win, 'move'));
+  handle.position.set(0.04, -0.14, 0); bar.add(handle);
+  const x = roundBtn('close', 0.1, () => closeWin(id), { bg: 'rgba(70,70,76,0.9)' }); x.position.set(-0.28, -0.14, 0); bar.add(x);
+
+  const [kc, kg] = cvs(128, 128); kg.strokeStyle = '#fff'; kg.lineWidth = 14; kg.lineCap = 'round';
+  kg.beginPath(); kg.moveTo(100, 20); kg.quadraticCurveTo(100, 100, 20, 100); kg.stroke();
+  const corner = clickable(flat(canvasTex(kc), 0.2, 0.2), () => toggleHold(win, 'resize'), { fadeIdle: true });
+  corner.material.opacity = 0.25; grp.add(corner); win.corner = corner;
+
+  windowsGroup.add(grp); openWins.push(win); layoutWin(win); rebuildInteractiveList();
+  return win;
+}
+function layoutWin(w) {
+  const sw = w.w * w.scale, sh = w.h * w.scale;
+  w.panel.scale.setScalar(w.scale);
+  w.bar.position.set(0, -sh / 2 - 0.13, -DIST + 0.04);
+  onCurve(w.corner, sw / 2, -sh / 2, 0.04); w.corner.position.z -= DIST;
+}
+function setAspect(win, aspect) {
+  const h = aspect > 1 ? Math.min(1.25, 2.3 / aspect) : SCREEN_H, width = h * aspect;
+  win.w = width; win.h = h;
+  win.screenMesh.geometry.dispose(); win.screenMesh.geometry = curvedRect(width, h, 0.06, DIST);
+  layoutWin(win);
+}
+function paintFrame(win, src, sw, sh) {
+  if (!sw || !sh) return;
+  if (win.canvas.width !== sw || win.canvas.height !== sh) { win.canvas.width = sw; win.canvas.height = sh; win.tex.dispose(); setAspect(win, sw / sh); }
+  win.ctx.drawImage(src, 0, 0, sw, sh); win.tex.needsUpdate = true;
+}
+function fetchFrames(now) {
+  if (!window.AndroidBridge || mode !== 'hub') return;
+  openWins.forEach(w => {
+    if (w.isGallery || w.loadingFrame) return;
+    const focused = gazedMesh === w.screenMesh || openWins.length === 1;
+    if (now - w.lastFetch < (focused ? 66 : 250)) return;
+    w.lastFetch = now; w.loadingFrame = true;
+    w.imgLoader.onload = () => { paintFrame(w, w.imgLoader, w.imgLoader.naturalWidth, w.imgLoader.naturalHeight); w.loadingFrame = false; };
+    w.imgLoader.onerror = () => { w.loadingFrame = false; };
+    w.imgLoader.src = `https://appassets.androidplatform.net/livewin/${w.id}?t=${now}`;
+  });
+}
+
+function openCurvedWebWindow(title, url) {
+  launcherGroup.visible = false;
+  const id = 'win_' + (++winCounter), B = () => window.AndroidBridge;
+  const nav = d => () => B()?.navWebWindow(id, d);
+  const scroll = dy => () => B()?.scrollWebWindow(id, dy);
+  const s = 0.105;
+  const win = createWindow(id, SCREEN_H * 9 / 16, SCREEN_H, [
+    roundBtn('back', s, nav('back')),
+    roundBtn('down', s, scroll(450), { user: { repeat: true } }),
+    roundBtn('up', s, scroll(-450), { user: { repeat: true } }),
+    roundBtn('live', s, () => B()?.toggleLiveVideoOverlay(id)),
+    roundBtn('mic', s, () => voiceSearchIntoWindow(id)),
+    roundBtn('search', s, () => toggleKeyboardForWindow(id)),
+    roundBtn('reload', s, nav('reload')),
+    roundBtn('fwd', s, nav('forward'))
+  ]);
+  win.isGallery = false; win.imgLoader = new Image();
+  win.screenMesh.userData = { interactive: true, isScreen: true, action: hit => { if (hit && hit.uv) B()?.tapWebWindow(id, hit.uv.x, hit.uv.y); } };
+  B()?.openWebWindow(id, url, true);
+  rebuildInteractiveList();
+}
+
+function openGalleryPicker() {
+  const input = document.getElementById('mediaInput'); input.value = '';
+  input.onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    launcherGroup.visible = false;
+    const id = 'gal_' + (++winCounter), url = URL.createObjectURL(f);
+    const isVideo = f.type.startsWith('video/'), v = isVideo ? document.createElement('video') : null;
+    let win; const s = 0.105;
+    const swap = (btn, icon) => { const [c, g] = cvs(128, 128); drawIcon(g, icon, 64, 64, 62, '#fff'); btn.material.map.dispose(); btn.material.map = canvasTex(c); };
+    const big = roundBtn('expand', s, () => { win.scaleT = win.scaleT > 1.4 ? 1 : 1.75; });
+    let btns = [big];
+    if (isVideo) {
+      const seek = d => () => { v.currentTime = Math.max(0, v.currentTime + d); };
+      const play = roundBtn('pause', s, () => { v.paused ? v.play() : v.pause(); swap(play, v.paused ? 'play' : 'pause'); });
+      const speeds = [1, 1.5, 2, 0.5]; let si = 0;
+      const spd = roundBtn(null, s, () => { si = (si + 1) % speeds.length; v.playbackRate = speeds[si]; const [c, g] = cvs(128, 128); g.fillStyle = '#fff'; g.font = 'bold 44px sans-serif'; g.textAlign = 'center'; g.fillText('×' + speeds[si], 64, 80); spd.material.map.dispose(); spd.material.map = canvasTex(c); }, { text: '×1' });
+      const vol = roundBtn('vol', s, () => { v.muted = !v.muted; swap(vol, v.muted ? 'mute' : 'vol'); });
+      btns = [roundBtn(null, s, seek(-10), { text: '-10' }), play, roundBtn(null, s, seek(10), { text: '+10' }), spd, big, vol];
+    }
+    win = createWindow(id, 1.9, 1.07, btns);
+    win.isGallery = true; win.url = url;
+    if (isVideo) {
+      v.src = url; v.loop = true; v.playsInline = true; v.play(); win.videoEl = v;
+      v.onloadedmetadata = () => {
+        setAspect(win, v.videoWidth / v.videoHeight);
+        win.screenMesh.material.map.dispose(); win.tex = new THREE.VideoTexture(v); win.screenMesh.material.map = win.tex; win.screenMesh.material.needsUpdate = true;
+      };
+      const [pc, pg] = cvs(512, 16), prog = flat(canvasTex(pc), 0.62, 0.02); prog.position.set(0, 0.095, 0.01); win.bar.add(prog);
+      win.progress = () => { pg.clearRect(0, 0, 512, 16); pg.fillStyle = 'rgba(255,255,255,0.3)'; pg.fillRect(0, 5, 512, 6); pg.fillStyle = '#fff'; pg.fillRect(0, 5, 512 * (v.currentTime / (v.duration || 1)), 6); prog.material.map.needsUpdate = true; };
+    } else {
+      const img = new Image(); img.onload = () => paintFrame(win, img, img.naturalWidth, img.naturalHeight); img.src = url;
+    }
+  };
+  input.click();
+}
+
+function scaleWin(id, delta) { const w = openWins.find(x => x.id === id); if (w) w.scaleT = THREE.MathUtils.clamp(w.scaleT + delta, 0.45, 2.2); }
+function closeWin(id) {
+  const i = openWins.findIndex(x => x.id === id); if (i === -1) return;
+  const w = openWins[i];
+  if (w.videoEl) { w.videoEl.pause(); w.videoEl.removeAttribute('src'); }
+  if (w.url) URL.revokeObjectURL(w.url);
+  if (held && held.win === w) held = null;
+  windowsGroup.remove(w.grp); disposeTree(w.grp); openWins.splice(i, 1);
+  if (!w.isGallery) window.AndroidBridge?.closeWebWindow(id);
+  if (activeKbWinId === id) { keyboardGroup.visible = false; activeKbWinId = null; }
+  rebuildInteractiveList();
+}
+
+// ---------- السحب والتكبير ----------
+function localAngle(win) {
+  const d = gazeDir().applyQuaternion(win.grp.quaternion.clone().invert());
+  return Math.hypot(Math.atan2(d.x, -d.z), Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)));
+}
+function toggleHold(win, type) {
+  if (held) { held = null; return; }
+  const a = gazeAngles();
+  held = { win, type, dy: win.yawT - a.yaw, dp: win.pitchT - a.pitch, r0: Math.max(localAngle(win), 0.08), s0: win.scaleT, still: 0, moved: false, last: a, t: 0 };
+}
+function updateHold(dt, btnX, pad) {
+  const h = held, w = h.win, a = gazeAngles(); h.t += dt;
+  if (h.type === 'move') { w.yawT = a.yaw + h.dy; w.pitchT = THREE.MathUtils.clamp(a.pitch + h.dp, -0.7, 0.9); }
+  else w.scaleT = THREE.MathUtils.clamp(h.s0 * localAngle(w) / h.r0, 0.45, 2.2);
+  const speed = Math.hypot(wrapAngle(a.yaw - h.last.yaw), a.pitch - h.last.pitch) / Math.max(dt, 0.001);
+  h.last = a; if (speed > 0.15) { h.moved = true; h.still = 0; } else if (h.moved) h.still += dt;
+  // إفلات: زر X / O، أو تثبيت الرأس ثانية ونص
+  if ((btnX && h.t > 0.2) || pad?.buttons[1]?.pressed || h.still > 1.5 || (!h.moved && h.t > 6)) { held = null; gazeLock = true; eatX = btnX; }
+}
+
+// ---------- حلقة التحديث ----------
+let prevMenuBtn = false;
+function updateScreens(dt, btnX) {
+  const pad = navigator.getGamepads ? navigator.getGamepads()[0] : null;
+  const k = 1 - Math.exp(-14 * dt);
+  const menu = !!pad?.buttons[3]?.pressed;
+  if (menu && !prevMenuBtn && mode === 'hub') { launcherGroup.visible = !launcherGroup.visible; if (launcherGroup.visible) launcherGroup.rotation.y = gazeAngles().yaw; rebuildInteractiveList(); }
+  prevMenuBtn = menu;
+  if (held) updateHold(dt, btnX, pad);
+  openWins.forEach(w => {
+    w.grp.rotation.y += wrapAngle(w.yawT - w.grp.rotation.y) * k;
+    w.grp.rotation.x += (w.pitchT - w.grp.rotation.x) * k;
+    if (Math.abs(w.scaleT - w.scale) > 0.001) { w.scale += (w.scaleT - w.scale) * k; layoutWin(w); }
+    w.progress?.();
+    if (w.id === activeKbWinId) keyboardGroup.rotation.y = w.grp.rotation.y;
+  });
+  if (dockGroup) {
+    const show = mode === 'hub' && !launcherGroup.visible && !keyboardGroup.visible;
+    if (dockGroup.visible !== show) { dockGroup.visible = show; rebuildInteractiveList(); }
+    const yawNow = gazeAngles().yaw, diff = wrapAngle(yawNow - dockGroup.rotation.y);
+    if (Math.abs(diff) > 0.7) dockGroup.rotation.y += diff * k * 0.3;
+  }
+}
+function updateGaze(dt, btnX) {
+  if (eatX) { btnX = false; eatX = false; }
+  if (held) { gazedMesh = null; reticleFill.visible = false; return; }
+  camera.updateMatrixWorld(); raycaster.setFromCamera(centerNDC, camera);
+  const shown = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
+  const hit = raycaster.intersectObjects(interactiveObjects, false).find(h => shown(h.object));
+  const target = hit ? hit.object : null;
+  if (gazedMesh !== target) { gazedMesh = target; gazeTime = 0; gazeLock = false; lastUV = null; }
+  interactiveObjects.forEach(o => {
+    const u = o.userData; if (u.hover === undefined) return;
+    u.hover += ((o === target ? 1 : 0) - u.hover) * Math.min(1, dt * 14);
+    o.scale.setScalar(1 + u.hover * 0.14);
+    if (u.fadeIdle) o.material.opacity = 0.25 + 0.75 * u.hover;
+    if (u.label) u.label.visible = o === target;
+  });
+  if (!target) { reticleFill.visible = false; return; }
+  const u = target.userData;
+  if (u.isScreen && lastUV && hit.uv && hit.uv.distanceTo(lastUV) > 0.06) { gazeLock = false; gazeTime = 0; lastUV = null; }
+  const hasPad = !!navigator.getGamepads?.()[0];
+  const dwell = !gazeLock && !(u.isScreen && hasPad);   // مع اليدة: الشاشة تنضغط بـ X فقط
+  if (dwell) gazeTime += dt;
+  reticleFill.visible = dwell && gazeTime > 0.15;
+  const s = 0.6 + Math.max(0, gazeTime) / GAZE_CLICK_SEC * 0.85; reticleFill.scale.set(s, s, 1);
+  if (btnX || (dwell && gazeTime >= GAZE_CLICK_SEC)) {
+    gazeTime = 0; gazeLock = !u.repeat; if (u.isScreen) lastUV = hit.uv.clone();
+    u.action?.(hit);
+  }
+}
+
+// ---------- القائمة ----------
+function appIcon(s, action) {
+  const [c, g] = cvs(256, 256);
+  g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 22; g.shadowOffsetY = 10;
+  g.beginPath(); g.arc(128, 122, 100, 0, Math.PI * 2); g.fillStyle = s.bg; g.fill(); g.shadowColor = 'transparent';
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = s.fg || '#fff'; g.font = 'bold 100px sans-serif'; g.fillText(s.sym, 128, 126);
+  const icon = clickable(flat(canvasTex(c), 0.34, 0.34), action);
+  const [lc, lg] = cvs(384, 64); lg.direction = 'rtl'; lg.textAlign = 'center'; lg.textBaseline = 'middle'; lg.fillStyle = '#fff'; lg.shadowColor = '#000'; lg.shadowBlur = 8; lg.font = 'bold 34px sans-serif'; lg.fillText(s.name, 192, 32);
+  const label = flat(canvasTex(lc), 0.42, 0.07); label.position.y = -0.19; label.visible = false; icon.add(label); icon.userData.label = label;
+  return icon;
+}
+function place(m, x, y) { const R = 2.75; m.position.set(R * Math.sin(x / R), y, -R * Math.cos(x / R)); m.rotation.y = -x / R; launcherGroup.add(m); }
+function pill(text, icon, w, action) {
+  const [c, g] = cvs(Math.round(w * 800), 112);
+  roundRect(g, 2, 2, c.width - 4, 108, 54); g.fillStyle = 'rgba(62,62,68,0.82)'; g.fill();
+  g.direction = 'rtl'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.font = 'bold 40px sans-serif'; g.fillText(text, c.width / 2 - 22, 58);
+  drawIcon(g, icon, c.width - 56, 56, 42, '#fff');
+  return clickable(flat(canvasTex(c), w, 0.14), action);
+}
+function buildLauncher() {
+  emptyGroup(launcherGroup);
+  const tabs = glass(0.6, 0.18); place(tabs, 0, 2.34);
+  [['games', 'games', -0.18], ['envs', 'mountain', 0], ['apps', 'grid', 0.18]].forEach(([id, icon, x]) => {
+    const b = roundBtn(icon, 0.15, () => showLauncherTab(id), { bg: activeTab === id ? 'rgba(255,255,255,0.3)' : null }); place(b, x, 2.34); b.position.z += 0.02;
+  });
+  if (activeTab === 'apps') {
+    const order = ['ChatGPT', 'WhatsApp', 'TikTok', 'Instagram', 'YouTube', 'المعرض', 'المتصفح', 'Claude', 'Gemini', 'Google'];
+    order.forEach((n, i) => {
+      const s = SITES.find(x => x.name === n);
+      place(appIcon(s, () => s.url === '__GALLERY__' ? openGalleryPicker() : openCurvedWebWindow(s.name, s.url)), (i % 5 - 2) * 0.4, 1.96 - Math.floor(i / 5) * 0.43);
+    });
+  } else if (activeTab === 'envs') {
+    ENVS.forEach((e, i) => { const row = Math.floor(i / 4); place(appIcon(e, () => applyEnvironment(e.id)), (i % 4 - (row ? 1 : 1.5)) * 0.42, 1.96 - row * 0.43); });
+  } else {
+    place(appIcon({ name: 'Backrooms', sym: '🚪', bg: '#1c1917' }, enterBackroomsLobby), -0.25, 1.8);
+    place(appIcon({ name: 'مكعبات (20)', sym: '🧊', bg: '#1e293b' }, openPuzzleLevelMenu), 0.25, 1.8);
+  }
+  place(pill('خروج', 'close', 0.44, () => { launcherGroup.visible = false; rebuildInteractiveList(); }), -0.27, 1.12);
+  place(pill('رتب قدامي', 'target', 0.52, recenterMenu), 0.27, 1.12);
+  if (!dockGroup) {
+    dockGroup = new THREE.Group(); dockGroup.visible = false; scene.add(dockGroup);
+    const d = roundBtn('grid', 0.17, () => { launcherGroup.rotation.y = gazeAngles().yaw; showLauncherTab('apps'); }, { bg: 'rgba(62,62,68,0.85)' });
+    d.position.set(0, 0.05, -1.5); d.rotation.x = -0.8; dockGroup.add(d);
+  }
+  rebuildInteractiveList();
+}
+function recenterMenu() {
+  const yawNow = gazeAngles().yaw;
+  launcherGroup.rotation.y = yawNow;
+  openWins.forEach((w, i) => { w.yawT = yawNow + [0, 0.62, -0.62, 1.24, -1.24, 1.86][i % 6]; w.pitchT = 0; });
+}
+
+// ---------- الكيبورد ----------
+function toggleKeyboardForWindow(id) {
+  if (activeKbWinId === id && keyboardGroup.visible) { keyboardGroup.visible = false; activeKbWinId = null; }
+  else { activeKbWinId = id; buildKeyboardUI(); keyboardGroup.visible = true; }
+  rebuildInteractiveList();
+}
+function keyMesh(label, w, action, white) {
+  const [c, g] = cvs(Math.round(w * 900), 108);
+  roundRect(g, 3, 3, c.width - 6, 102, 20); g.fillStyle = white ? '#fff' : 'rgba(255,255,255,0.14)'; g.fill();
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = white ? '#111' : '#fff'; g.font = 'bold 46px sans-serif'; g.fillText(label, c.width / 2, 58);
+  return clickable(flat(canvasTex(c), w, 0.12), action);
+}
+function buildKeyboardUI() {
+  emptyGroup(keyboardGroup);
+  keyboardGroup.position.y = EYE;
+  const board = new THREE.Group(); board.position.set(0, -1.25, -1.75); board.rotation.x = -0.6; keyboardGroup.add(board);
+  const [c, g] = cvs(1024, 480); roundRect(g, 2, 2, 1020, 476, 48); g.fillStyle = 'rgba(62,62,68,0.88)'; g.fill();
+  board.add(flat(canvasTex(c), 1.48, 0.7));
+  const type = ch => () => window.AndroidBridge?.typeInWindow(activeKbWinId, ch);
+  const rows = [['1','2','3','4','5','6','7','8','9','0']].concat(kbLang === 'ar'
+    ? [['ج','ح','خ','ه','ع','غ','ف','ق','ث','ص','ض'], ['ط','ك','م','ن','ت','ا','ل','ب','ي','س','ش'], ['ذ','د','ظ','ز','و','ة','ى','ر','ؤ','ء','ئ']]
+    : [['q','w','e','r','t','y','u','i','o','p'], ['a','s','d','f','g','h','j','k','l'], ['z','x','c','v','b','n','m','.','/']]);
+  rows.forEach((r, ri) => r.forEach((ch, i) => { const k = keyMesh(ch, 0.12, type(ch)); k.position.set((i - (r.length - 1) / 2) * 0.128, 0.26 - ri * 0.128, 0.01); board.add(k); }));
+  [[keyMesh('↵', 0.22, type('__ENTER__'), true), -0.56], [keyMesh('⌫', 0.18, type('__BACKSPACE__')), -0.33], [keyMesh('مسافة', 0.6, type(' ')), 0.09],
+   [keyMesh(kbLang === 'ar' ? 'EN' : 'عربي', 0.2, () => { kbLang = kbLang === 'ar' ? 'en' : 'ar'; buildKeyboardUI(); rebuildInteractiveList(); }), 0.52]]
+    .forEach(([k, x]) => { k.position.set(x, -0.262, 0.01); board.add(k); });
+  const mic = roundBtn('mic', 0.14, () => voiceSearchIntoWindow(activeKbWinId), { bg: '#0a84ff' }); mic.position.set(0.66, 0.44, 0.01); board.add(mic);
 }
 
 init();
