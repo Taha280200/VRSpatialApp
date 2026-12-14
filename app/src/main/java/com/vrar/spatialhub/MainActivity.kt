@@ -37,7 +37,7 @@ class MainActivity : AppCompatActivity() {
         val webView: WebView,
         val width: Int,
         val height: Int,
-        val bitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888),
+        val bitmap: Bitmap,
         val canvas: Canvas = Canvas(bitmap),
         @Volatile var jpegBytes: ByteArray? = null,
         @Volatile var compressing: Boolean = false
@@ -47,13 +47,20 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             winMap.values.forEach { win ->
                 if (!win.compressing && win.id != liveOverlayWinId) {
-                    win.webView.draw(win.canvas)
+                    val c = win.canvas
+                    c.save()
+                    c.drawColor(Color.WHITE)
+                    c.scale(win.bitmap.width.toFloat() / win.width, win.bitmap.height.toFloat() / win.height)
+                    // بدون هذا السطر تبقى الصورة على أعلى الصفحة بعد التمرير
+                    c.translate(-win.webView.scrollX.toFloat(), -win.webView.scrollY.toFloat())
+                    win.webView.draw(c)
+                    c.restore()
                     win.compressing = true
                     val copy = win.bitmap.copy(Bitmap.Config.ARGB_8888, false)
                     jpegExecutor.execute {
                         try {
                             val out = ByteArrayOutputStream()
-                            copy.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                            copy.compress(Bitmap.CompressFormat.JPEG, 85, out)
                             win.jpegBytes = out.toByteArray()
                         } finally {
                             copy.recycle()
@@ -62,7 +69,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            mainHandler.postDelayed(this, 85)
+            mainHandler.postDelayed(this, 66)
         }
     }
 
@@ -153,18 +160,32 @@ class MainActivity : AppCompatActivity() {
         fun openWebWindow(id: String, url: String, portrait: Boolean) {
             runOnUiThread {
                 closeWebWindowInternal(id)
-                val w = if (portrait) 460 else 720
-                val h = if (portrait) 720 else 450
+                // حجم الصفحة بوحدة dp حتى يظهر الموقع مثل هاتف حقيقي
+                val d = resources.displayMetrics.density
+                val w = ((if (portrait) 430 else 800) * d).toInt()
+                val h = if (portrait) w * 16 / 9 else w * 9 / 16
                 val wv = WebView(this@MainActivity).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.userAgentString = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-                    webViewClient = WebViewClient()
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    webViewClient = object : WebViewClient() {
+                        // تجاهل روابط intent:// وما شابه التي تحاول فتح تطبيقات خارجية
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                            val scheme = request.url.scheme
+                            return scheme != "http" && scheme != "https"
+                        }
+                    }
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     loadUrl(url)
                 }
                 offscreenContainer.addView(wv, FrameLayout.LayoutParams(w, h))
-                winMap[id] = OffscreenWin(id, wv, w, h)
+                val bmp = Bitmap.createBitmap(
+                    if (portrait) 900 else 1280, if (portrait) 1600 else 720, Bitmap.Config.ARGB_8888
+                )
+                winMap[id] = OffscreenWin(id, wv, w, h, bmp)
             }
         }
 
@@ -180,14 +201,33 @@ class MainActivity : AppCompatActivity() {
                 val x = u * win.width
                 val y = (1f - v) * win.height
                 val now = SystemClock.uptimeMillis()
-                win.webView.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0))
-                win.webView.dispatchTouchEvent(MotionEvent.obtain(now, now + 45, MotionEvent.ACTION_UP, x, y, 0))
+                sendTouch(win.webView, now, MotionEvent.ACTION_DOWN, x, y)
+                mainHandler.postDelayed({
+                    if (winMap[id] === win) sendTouch(win.webView, now, MotionEvent.ACTION_UP, x, y)
+                }, 60)
             }
         }
 
         @JavascriptInterface
         fun scrollWebWindow(id: String, dy: Int) {
-            runOnUiThread { winMap[id]?.webView?.scrollBy(0, dy) }
+            runOnUiThread {
+                val win = winMap[id] ?: return@runOnUiThread
+                // سحبة إصبع حقيقية، تشتغل حتى داخل القوائم والمحادثات
+                val limit = win.height * 0.6f
+                val dist = (dy * resources.displayMetrics.density * 0.8f).coerceIn(-limit, limit)
+                val x = win.width / 2f
+                val startY = win.height / 2f + dist / 2f
+                val now = SystemClock.uptimeMillis()
+                sendTouch(win.webView, now, MotionEvent.ACTION_DOWN, x, startY)
+                for (i in 1..10) {
+                    mainHandler.postDelayed({
+                        if (winMap[id] === win) sendTouch(win.webView, now, MotionEvent.ACTION_MOVE, x, startY - dist * i / 10f)
+                    }, i * 16L)
+                }
+                mainHandler.postDelayed({
+                    if (winMap[id] === win) sendTouch(win.webView, now, MotionEvent.ACTION_UP, x, startY - dist)
+                }, 260L)
+            }
         }
 
         @JavascriptInterface
@@ -271,6 +311,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun sendTouch(view: View, downTime: Long, action: Int, x: Float, y: Float) {
+        val e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+        e.source = InputDevice.SOURCE_TOUCHSCREEN
+        view.dispatchTouchEvent(e)
+        e.recycle()
     }
 
     private fun updateLiveOverlayLayout() {

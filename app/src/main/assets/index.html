@@ -734,6 +734,7 @@ function updateHold(dt, btnX, pad) {
 // ---------- حلقة التحديث ----------
 let prevMenuBtn = false;
 function updateScreens(dt, btnX) {
+  bindTap(); centerAtStart();
   const pad = navigator.getGamepads ? navigator.getGamepads()[0] : null;
   const k = 1 - Math.exp(-14 * dt);
   const menu = !!pad?.buttons[3]?.pressed;
@@ -783,6 +784,30 @@ function updateGaze(dt, btnX) {
   }
 }
 
+// ---------- اللمس المباشر ----------
+let tapStart = null, tapBound = false;
+function bindTap() {
+  if (tapBound) return; tapBound = true;
+  const el = renderer.domElement;
+  el.addEventListener('pointerdown', e => { tapStart = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+  el.addEventListener('pointerup', e => {
+    const t = tapStart; tapStart = null;
+    if (!started || !t || performance.now() - t.t > 600 || Math.hypot(e.clientX - t.x, e.clientY - t.y) > 18) return;
+    if (held) { held = null; gazeLock = true; return; }
+    // بوضع VR أي لمسة (زر النظارة) تضغط على مكان النظر
+    const ndc = isVR ? centerNDC : new THREE.Vector2(e.clientX / window.innerWidth * 2 - 1, 1 - e.clientY / window.innerHeight * 2);
+    camera.updateMatrixWorld(); scene.updateMatrixWorld(); raycaster.setFromCamera(ndc, camera);
+    const shown = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
+    const hit = raycaster.intersectObjects(interactiveObjects, false).find(h => shown(h.object));
+    if (hit) { gazeTime = 0; gazeLock = true; hit.object.userData.action?.(hit); }
+  });
+}
+let centeredOnce = false;
+function centerAtStart() {
+  if (centeredOnce || !started) return; centeredOnce = true;
+  setTimeout(() => { launcherGroup.rotation.y = gazeAngles().yaw; }, 700);
+}
+
 // ---------- القائمة ----------
 function appIcon(s, action) {
   const [c, g] = cvs(256, 256);
@@ -794,7 +819,7 @@ function appIcon(s, action) {
   const label = flat(canvasTex(lc), 0.42, 0.07); label.position.y = -0.19; label.visible = false; icon.add(label); icon.userData.label = label;
   return icon;
 }
-function place(m, x, y) { const R = 2.75; m.position.set(R * Math.sin(x / R), y, -R * Math.cos(x / R)); m.rotation.y = -x / R; launcherGroup.add(m); }
+function place(m, x, y) { const R = 2.0; m.position.set(R * Math.sin(x / R), y - 0.1, -R * Math.cos(x / R)); m.rotation.y = -x / R; launcherGroup.add(m); }
 function pill(text, icon, w, action) {
   const [c, g] = cvs(Math.round(w * 800), 112);
   roundRect(g, 2, 2, c.width - 4, 108, 54); g.fillStyle = 'rgba(62,62,68,0.82)'; g.fill();
