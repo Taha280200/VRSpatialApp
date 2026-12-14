@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.*
 import android.os.*
 import android.view.*
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
@@ -31,6 +33,14 @@ class MainActivity : AppCompatActivity() {
     private val jpegExecutor = Executors.newSingleThreadExecutor()
     private var isVrSplitActive = false
     private var liveOverlayWinId: String? = null
+
+    // يمنع كيبورد الأندرويد من تغطية الشاشات؛ الكتابة من كيبورد التطبيق
+    class QuietWebView(context: Context) : WebView(context) {
+        var allowIme = false
+        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+            if (allowIme) super.onCreateInputConnection(outAttrs) else null
+        override fun onCheckIsTextEditor(): Boolean = allowIme && super.onCheckIsTextEditor()
+    }
 
     data class OffscreenWin(
         val id: String,
@@ -164,7 +174,7 @@ class MainActivity : AppCompatActivity() {
                 val d = resources.displayMetrics.density
                 val w = ((if (portrait) 430 else 800) * d).toInt()
                 val h = if (portrait) w * 16 / 9 else w * 9 / 16
-                val wv = WebView(this@MainActivity).apply {
+                val wv = QuietWebView(this@MainActivity).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
@@ -189,6 +199,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // عند تغيير حجم الشاشة يعيد الموقع ترتيب نفسه على المقاس الجديد
+        @JavascriptInterface
+        fun resizeWebWindow(id: String, aspect: Float) {
+            runOnUiThread {
+                val old = winMap[id] ?: return@runOnUiThread
+                if (liveOverlayWinId == id) return@runOnUiThread
+                val a = aspect.coerceIn(0.4f, 2.6f)
+                val d = resources.displayMetrics.density
+                val w = if (a < 1f) (430 * d).toInt() else (500 * d * a).toInt()
+                val h = if (a < 1f) (w / a).toInt() else (500 * d).toInt()
+                val bw = if (a < 1f) (1600 * a).toInt() else 1280
+                val bh = if (a < 1f) 1600 else (1280 / a).toInt()
+                old.webView.layoutParams = FrameLayout.LayoutParams(w, h)
+                winMap[id] = OffscreenWin(id, old.webView, w, h, Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888))
+                old.bitmap.recycle()
+            }
+        }
+
         @JavascriptInterface
         fun closeWebWindow(id: String) {
             runOnUiThread { closeWebWindowInternal(id) }
@@ -205,6 +233,9 @@ class MainActivity : AppCompatActivity() {
                 mainHandler.postDelayed({
                     if (winMap[id] === win) sendTouch(win.webView, now, MotionEvent.ACTION_UP, x, y)
                 }, 60)
+                mainHandler.postDelayed({
+                    if (winMap[id] === win) showKeyboardIfTyping(win, id)
+                }, 400)
             }
         }
 
@@ -251,26 +282,14 @@ class MainActivity : AppCompatActivity() {
         fun typeInWindow(id: String, text: String) {
             runOnUiThread {
                 val wv = winMap[id]?.webView ?: return@runOnUiThread
-                if (text == "__BACKSPACE__") {
-                    wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-                    wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
-                } else if (text == "__ENTER__") {
+                if (text == "__ENTER__") {
                     wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
                     wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
                 } else {
-                    val escaped = text.replace("\\", "\\\\").replace("'", "\\'")
-                    wv.evaluateJavascript(
-                        """
-                        (function(){
-                          var el = document.activeElement;
-                          if(el && (el.tagName==='INPUT' || el.tagName==='TEXTAREA' || el.isContentEditable)){
-                            if(el.isContentEditable){ el.innerText += '$escaped'; }
-                            else { el.value += '$escaped'; }
-                            el.dispatchEvent(new Event('input', {bubbles:true}));
-                          }
-                        })();
-                        """.trimIndent(), null
-                    )
+                    // execCommand يشتغل مع المواقع الحديثة (React) ومع حقول المحادثة
+                    val js = if (text == "__BACKSPACE__") "document.execCommand('delete')"
+                        else "document.execCommand('insertText', false, ${org.json.JSONObject.quote(text)})"
+                    wv.evaluateJavascript(js, null)
                 }
             }
         }
@@ -285,8 +304,10 @@ class MainActivity : AppCompatActivity() {
                     liveRightMirror.visibility = View.GONE
                     (win.webView.parent as? ViewGroup)?.removeView(win.webView)
                     offscreenContainer.addView(win.webView, FrameLayout.LayoutParams(win.width, win.height))
+                    (win.webView as? QuietWebView)?.allowIme = false
                     liveOverlayWinId = null
                 } else {
+                    (win.webView as? QuietWebView)?.allowIme = true
                     liveOverlayWinId = id
                     liveLeftContainer.removeAllViews()
                     (win.webView.parent as? ViewGroup)?.removeView(win.webView)
@@ -309,6 +330,16 @@ class MainActivity : AppCompatActivity() {
                     liveLeftContainer.visibility = View.VISIBLE
                     updateLiveOverlayLayout()
                 }
+            }
+        }
+    }
+
+    private fun showKeyboardIfTyping(win: OffscreenWin, id: String) {
+        win.webView.evaluateJavascript(
+            "(function(){var e=document.activeElement;return !!e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA'||e.isContentEditable)})()"
+        ) { result ->
+            if (result == "true") {
+                mainWebView.evaluateJavascript("window.onInputFocus&&onInputFocus(${org.json.JSONObject.quote(id)})", null)
             }
         }
     }
