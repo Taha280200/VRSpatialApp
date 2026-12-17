@@ -47,12 +47,19 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.Executors
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -60,6 +67,7 @@ import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -152,6 +160,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var resumed = false
 
     private var nextId = 1
+    @Volatile var handOn = false
+    @Volatile private var handBusy = false
+    private var landmarker: HandLandmarker? = null
+    private val handExec = Executors.newSingleThreadExecutor()
+    private var pinching = false
+    private var lostCount = 0
+    private var curX = 0f
+    private var curY = 0f
+    private var curInit = false
     private var active: Win? = null
     private var touchWin: Win? = null
     private var touchingWeb = false
@@ -181,6 +198,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         add("رتب قدامي") { renderer.recenter() }
         add("القائمة") { renderer.toggleLauncher() }
         add("رجوع") { active?.web?.let { if (it.canGoBack()) it.goBack() } }
+        add("اليد") { toggleHands() }
 
         val root = FrameLayout(this)
         root.addView(glView)
@@ -457,47 +475,160 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val nx = e.x / glView.width * 2f - 1f
         val ny = 1f - e.y / glView.height * 2f
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> pointerDown(nx, ny)
+            MotionEvent.ACTION_MOVE -> pointerMove(nx, ny)
+            MotionEvent.ACTION_UP -> pointerUp(nx, ny, false)
+            MotionEvent.ACTION_CANCEL -> pointerUp(nx, ny, true)
+        }
+    }
+
+    // المؤشر قد يكون إصبعاً أو قرصة يد
+    private fun pointerDown(nx: Float, ny: Float) {
         renderer.fingerX = nx
         renderer.fingerY = ny
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val h = renderer.pick(nx, ny) ?: return
-                when (h.kind) {
-                    K_SCREEN -> {
-                        val win = h.win ?: return
-                        active = win
-                        touchWin = win
-                        touchingWeb = true
-                        sendWeb(win, MotionEvent.ACTION_DOWN, h.u * win.pxW, (1f - h.v) * win.pxH)
-                    }
-                    K_HANDLE, K_CORNER -> h.win?.let { renderer.startHold(it, h.kind, true) }
-                    else -> act(h, true)
+        val h = renderer.pick(nx, ny) ?: return
+        when (h.kind) {
+            K_SCREEN -> {
+                val win = h.win ?: return
+                active = win
+                touchWin = win
+                touchingWeb = true
+                sendWeb(win, MotionEvent.ACTION_DOWN, h.u * win.pxW, (1f - h.v) * win.pxH)
+            }
+            K_HANDLE, K_CORNER -> h.win?.let { renderer.startHold(it, h.kind, true) }
+            else -> act(h, true)
+        }
+    }
+
+    private fun pointerMove(nx: Float, ny: Float) {
+        renderer.fingerX = nx
+        renderer.fingerY = ny
+        val win = touchWin
+        if (touchingWeb && win != null) {
+            val h = renderer.pick(nx, ny)
+            if (h != null && h.kind == K_SCREEN && h.win === win) {
+                sendWeb(win, MotionEvent.ACTION_MOVE, h.u * win.pxW, (1f - h.v) * win.pxH)
+            }
+        }
+    }
+
+    private fun pointerUp(nx: Float, ny: Float, cancel: Boolean) {
+        renderer.fingerX = nx
+        renderer.fingerY = ny
+        val win = touchWin
+        if (touchingWeb && win != null) {
+            val h = renderer.pick(nx, ny)
+            if (!cancel && h != null && h.kind == K_SCREEN && h.win === win) {
+                sendWeb(win, MotionEvent.ACTION_UP, h.u * win.pxW, (1f - h.v) * win.pxH)
+            } else {
+                sendWeb(win, MotionEvent.ACTION_CANCEL, 0f, 0f)
+            }
+        }
+        touchingWeb = false
+        touchWin = null
+        val hold = renderer.hold
+        if (hold != null && hold.touch) renderer.endHold()
+    }
+
+    // ---------- تتبع اليد ----------
+    private fun toggleHands() {
+        handOn = !handOn
+        if (!handOn) {
+            renderer.handDots = null
+            if (pinching) { pinching = false; pointerUp(curX, curY, true) }
+        } else {
+            Toast.makeText(this, "تتبع اليد: اقرص بالإبهام والسبابة للضغط", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun loadLandmarker(): HandLandmarker? {
+        landmarker?.let { return it }
+        return try {
+            val bytes = assets.open("hand_landmarker.task").use { it.readBytes() }
+            val buf = ByteBuffer.allocateDirect(bytes.size)
+            buf.put(bytes)
+            buf.rewind()
+            val base = BaseOptions.builder().setModelAssetBuffer(buf).build()
+            val options = HandLandmarker.HandLandmarkerOptions.builder()
+                .setBaseOptions(base)
+                .setRunningMode(RunningMode.IMAGE)
+                .setNumHands(1)
+                .build()
+            HandLandmarker.createFromOptions(this, options).also { landmarker = it }
+        } catch (e: Throwable) {
+            handOn = false
+            ui.post { Toast.makeText(this, "تعذر تحميل تتبع اليد: " + e.message, Toast.LENGTH_LONG).show() }
+            null
+        }
+    }
+
+    // تستدعى من خيط الرسم بصورة صغيرة من الكاميرا (320x180، RGBA، مقلوبة عمودياً)
+    fun onHandFrame(raw: ByteArray) {
+        handBusy = true
+        handExec.execute {
+            try {
+                val lm = loadLandmarker() ?: return@execute
+                val w = 320
+                val h = 180
+                val flipped = ByteArray(raw.size)
+                for (r in 0 until h) System.arraycopy(raw, r * w * 4, flipped, (h - 1 - r) * w * 4, w * 4)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(flipped))
+                handleResult(lm.detect(BitmapImageBuilder(bmp).build()))
+            } catch (_: Throwable) {
+            } finally {
+                handBusy = false
+            }
+        }
+    }
+
+    private fun handleResult(result: HandLandmarkerResult) {
+        val hands = result.landmarks()
+        if (hands.isEmpty()) {
+            lostCount++
+            if (lostCount > 3) {
+                renderer.handDots = null
+                if (pinching) {
+                    pinching = false
+                    val px = curX
+                    val py = curY
+                    ui.post { pointerUp(px, py, true) }
                 }
             }
-            MotionEvent.ACTION_MOVE -> {
-                val win = touchWin
-                if (touchingWeb && win != null) {
-                    val h = renderer.pick(nx, ny)
-                    if (h != null && h.kind == K_SCREEN && h.win === win) {
-                        sendWeb(win, MotionEvent.ACTION_MOVE, h.u * win.pxW, (1f - h.v) * win.pxH)
-                    }
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val win = touchWin
-                if (touchingWeb && win != null) {
-                    val h = renderer.pick(nx, ny)
-                    if (h != null && h.kind == K_SCREEN && h.win === win && e.actionMasked == MotionEvent.ACTION_UP) {
-                        sendWeb(win, MotionEvent.ACTION_UP, h.u * win.pxW, (1f - h.v) * win.pxH)
-                    } else {
-                        sendWeb(win, MotionEvent.ACTION_CANCEL, 0f, 0f)
-                    }
-                }
-                touchingWeb = false
-                touchWin = null
-                val hold = renderer.hold
-                if (hold != null && hold.touch) renderer.endHold()
-            }
+            return
+        }
+        lostCount = 0
+        val lm = hands[0]
+        val aspect = renderer.viewAspect
+        val image = 16f / 9f
+        val kx = min(1f, aspect / image) * 0.5f
+        val ky = min(1f, image / aspect) * 0.5f
+        val dots = FloatArray(42)
+        for (i in 0 until 21) {
+            dots[i * 2] = (lm[i].x() - 0.5f) / kx
+            dots[i * 2 + 1] = -(lm[i].y() - 0.5f) / ky
+        }
+        renderer.handDots = dots
+
+        fun d(a: Int, b: Int): Float = hypot((lm[a].x() - lm[b].x()) * 16f, (lm[a].y() - lm[b].y()) * 9f)
+        val ratio = d(4, 8) / max(d(0, 9), 0.01f)
+        val tx = (dots[8] + dots[16]) / 2f
+        val ty = (dots[9] + dots[17]) / 2f
+        if (!curInit) { curX = tx; curY = ty; curInit = true }
+        curX += (tx - curX) * 0.5f
+        curY += (ty - curY) * 0.5f
+        val px = curX
+        val py = curY
+        val now = if (pinching) ratio < 0.5f else ratio < 0.3f
+        if (now && !pinching) {
+            pinching = true
+            ui.post { pointerDown(px, py) }
+        } else if (!now && pinching) {
+            pinching = false
+            ui.post { pointerUp(px, py, false) }
+        } else if (pinching) {
+            ui.post { pointerMove(px, py) }
         }
     }
 
@@ -531,6 +662,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         @Volatile var fingerX = 0f
         @Volatile var fingerY = 0f
         @Volatile var hold: Hold? = null
+        @Volatile var viewAspect = 1.6f
+        @Volatile var handDots: FloatArray? = null
         @Volatile private var hasHead = false
         @Volatile private var needCenter = true
         @Volatile private var width = 1
@@ -562,6 +695,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         private var cornerSprite: Sprite? = null
 
         private var lastNs = 0L
+        private var fbo = 0
+        private var fboTex = 0
+        private var lastCapture = 0L
+        private val readBuf = ByteBuffer.allocateDirect(320 * 180 * 4).order(ByteOrder.nativeOrder())
+        private val handBuf = buffer(FloatArray(21 * 6 * 3))
         private var dwellKey: String? = null
         private var dwellT = 0f
         private var dwellDone = false
@@ -878,6 +1016,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 needCenter = false
             }
 
+            viewAspect = if (vr) width / 2f / height else width.toFloat() / height
+            if (handOn) captureHand()
             updateHold(dt)
             dwell(dt)
 
@@ -892,6 +1032,39 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             } else {
                 drawEye(0, width, 0f)
             }
+        }
+
+        // يرسم الكاميرا كاملة بصورة صغيرة ويقرأ بكسلاتها لتتبع اليد
+        private fun captureHand() {
+            val nowMs = SystemClock.uptimeMillis()
+            if (handBusy || nowMs - lastCapture < 70) return
+            lastCapture = nowMs
+            if (fbo == 0) {
+                val t = IntArray(1)
+                GLES20.glGenTextures(1, t, 0)
+                fboTex = t[0]
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 320, 180, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+                val f = IntArray(1)
+                GLES20.glGenFramebuffers(1, f, 0)
+                fbo = f[0]
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+                GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, fboTex, 0)
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+            GLES20.glViewport(0, 0, 320, 180)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            updateCameraUv(16f / 9f)
+            drawOes(cameraTex, camPos, camUv, 4, identity, camMatrix)
+            readBuf.clear()
+            GLES20.glReadPixels(0, 0, 320, 180, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, readBuf)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            val raw = ByteArray(320 * 180 * 4)
+            readBuf.rewind()
+            readBuf.get(raw)
+            onHandFrame(raw)
         }
 
         // ضغط بالنظر على الأزرار داخل النظارة
@@ -947,6 +1120,27 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (launcherVisible) launcherSprite?.let { drawSprite(it, launcherModel(), base) }
             else dockSprite?.let { drawSprite(it, dockModel(), base) }
             GLES20.glDisable(GLES20.GL_BLEND)
+
+            // نقاط اليد (إحداثياتها جاهزة لكل عين)
+            val dots = handDots
+            if (dots != null) {
+                handBuf.position(0)
+                for (i in 0 until 21) {
+                    val r = if (i == 4 || i == 8) 0.022f else 0.012f
+                    val x = dots[i * 2]
+                    val y = dots[i * 2 + 1]
+                    val rx = r / aspect
+                    handBuf.put(floatArrayOf(x - rx, y - r, 0f, x + rx, y - r, 0f, x - rx, y + r, 0f,
+                        x + rx, y - r, 0f, x + rx, y + r, 0f, x - rx, y + r, 0f))
+                }
+                handBuf.position(0)
+                GLES20.glUseProgram(colorProgram)
+                val ha = GLES20.glGetAttribLocation(colorProgram, "aPos")
+                GLES20.glEnableVertexAttribArray(ha)
+                GLES20.glVertexAttribPointer(ha, 3, GLES20.GL_FLOAT, false, 0, handBuf)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 21 * 6)
+                GLES20.glDisableVertexAttribArray(ha)
+            }
 
             // مؤشر النظر
             val s = 0.008f
